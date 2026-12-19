@@ -22,6 +22,15 @@ strict about what it can't interpret and explicit about what it does:
   many exports are, is reversed -- read the other way round, time would
   run backwards through every indicator and backtest. Any other
   disorder, or a repeated date, is an error naming the line.
+- **Adjusted prices are used when the file has them.** Raw prices drop
+  by three quarters on the day of a 4-for-1 split, and a backtest reads
+  that as a crash. If the file has an adjusted-close column (`adj close`,
+  `adj_close`, `adjclose` or `adjusted close`, as Yahoo and others
+  export), each bar's open, high, low and close are scaled by that bar's
+  adjusted close / close, so the whole history is in today's terms --
+  splits and dividends included. Volume is left as recorded. A file with
+  no such column is read as it is: adjusting is the data provider's job,
+  and `scripts/fetch_data.py` reports a suspected unadjusted split.
 """
 
 from __future__ import annotations
@@ -41,6 +50,7 @@ from allie.typechecker.types import ANY, PRICE_SERIES, STRING, VOID, FunctionTyp
 _REQUIRED_COLUMNS = ("date", "open", "high", "low", "close", "volume")
 _NUMERIC_COLUMNS = tuple(col for col in _REQUIRED_COLUMNS if col != "date")
 _MISSING = frozenset({"", "na", "n/a", "nan", "null", "-"})
+_ADJUSTED_CLOSE = ("adj close", "adj_close", "adjclose", "adjusted close", "adjusted_close")
 _ZERO_TIME = np.timedelta64(0, "ns")
 _DATE_PATTERN = r"\d{4}[-/]\d{2}[-/]\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?"
 _ISO_DATE = re.compile(_DATE_PATTERN)
@@ -80,10 +90,13 @@ def load(path: str) -> PriceSeriesValue:
     columns = list(itertools.zip_longest(*rows, fillvalue=""))
     dates = _dates(path, columns[position["date"]], lines)
     order = _time_order(path, dates, lines)
-    series = {
-        col: SeriesValue(_column(path, col, columns[position[col]], lines)[order])
-        for col in _NUMERIC_COLUMNS
+    values = {
+        col: _column(path, col, columns[position[col]], lines)[order] for col in _NUMERIC_COLUMNS
     }
+    adjusted = next((name for name in _ADJUSTED_CLOSE if name in position), None)
+    if adjusted is not None:
+        _adjust(values, _column(path, adjusted, columns[position[adjusted]], lines)[order])
+    series = {col: SeriesValue(data) for col, data in values.items()}
     return PriceSeriesValue(
         open=series["open"],
         high=series["high"],
@@ -92,6 +105,18 @@ def load(path: str) -> PriceSeriesValue:
         volume=series["volume"],
         dates=dates[order],
     )
+
+
+def _adjust(values: dict[str, np.ndarray], adjusted_close: np.ndarray) -> None:
+    """Scales each bar's prices by adjusted close / close, in place. A
+    bar where the factor can't be computed (a missing or zero close)
+    gets NaN prices rather than unadjusted ones mixed into adjusted
+    history."""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        factor = adjusted_close / values["close"]
+    factor[~np.isfinite(factor)] = np.nan
+    for col in ("open", "high", "low", "close"):
+        values[col] = values[col] * factor
 
 
 def _dates(path: str, cells: tuple[str, ...], lines: list[int]) -> np.ndarray:

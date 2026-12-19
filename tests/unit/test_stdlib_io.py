@@ -94,11 +94,22 @@ def test_missing_cells_are_missing_values(tmp_path: Path) -> None:
 def test_a_byte_order_mark_and_extra_columns_are_fine(tmp_path: Path) -> None:
     prices = _load_text(
         tmp_path,
-        "2024-01-02,1,2,0.5,1.5,100,1.4\n",
-        header="Date,Open,High,Low,Close,Volume,Adj Close\n",
+        "2024-01-02,1,2,0.5,1.5,100,0.24\n",
+        header="Date,Open,High,Low,Close,Volume,Dividends\n",
         encoding="utf-8-sig",
     )
     assert prices.close.data.tolist() == [1.5]
+
+
+def test_an_adjusted_close_column_is_not_an_extra_column(tmp_path: Path) -> None:
+    prices = _load_text(
+        tmp_path,
+        "2024-01-02,1,2,0.5,1.5,100,1.2\n",
+        header="Date,Open,High,Low,Close,Volume,Adj Close\n",
+        encoding="utf-8-sig",
+    )
+    assert prices.close.data.tolist() == pytest.approx([1.2])  # adjusted
+    assert prices.open.data.tolist() == pytest.approx([1.0 * 1.2 / 1.5])
 
 
 def test_a_newest_first_file_is_put_in_time_order(tmp_path: Path) -> None:
@@ -158,3 +169,81 @@ def test_print_value_price_series_and_matrix(capsys: pytest.CaptureFixture[str])
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == "PriceSeries[60 bars, 2024-01-02 to 2024-03-25]"
     assert lines[1] == "Matrix[8x2: [0, 1], [2, 3], [4, 5], ..., [10, 11], [12, 13], [14, 15]]"
+
+
+# ---- real-world files: adjusted prices, years of bars, gaps ----
+
+
+def _two_for_one_split() -> str:
+    """Raw prices halve on 2024-01-04; the adjusted close doesn't."""
+    return (
+        "Date,Open,High,Low,Close,Adj Close,Volume\n"
+        "2024-01-02,100,102,99,101,50.5,1000\n"
+        "2024-01-03,101,104,100,103,51.5,1100\n"
+        "2024-01-04,52,53,51,52.5,52.5,2400\n"
+        "2024-01-05,52.5,54,52,53,53,2200\n"
+    )
+
+
+def test_adjusted_prices_are_used_when_the_file_has_them(tmp_path: Path) -> None:
+    import pandas as pd
+
+    path = tmp_path / "split.csv"
+    path.write_text(_two_for_one_split(), encoding="utf-8")
+    prices = load(str(path))
+    frame = pd.read_csv(path)
+    factor = frame["Adj Close"] / frame["Close"]
+    for name in ("open", "high", "low", "close"):
+        expected = (frame[name.capitalize()] * factor).to_numpy()
+        np.testing.assert_allclose(getattr(prices, name).data, expected)
+    np.testing.assert_array_equal(prices.volume.data, frame["Volume"].to_numpy())
+    # No fake 50% crash on the split day.
+    assert prices.close.data[2] / prices.close.data[1] == pytest.approx(52.5 / 51.5)
+
+
+@pytest.mark.parametrize("name", ["adj close", "Adj_Close", "adjclose", "Adjusted Close"])
+def test_every_adjusted_close_spelling_is_recognised(tmp_path: Path, name: str) -> None:
+    path = tmp_path / "split.csv"
+    path.write_text(_two_for_one_split().replace("Adj Close", name), encoding="utf-8")
+    assert load(str(path)).close.data[0] == pytest.approx(50.5)
+
+
+def test_a_bar_without_an_adjustment_factor_is_missing_not_unadjusted(tmp_path: Path) -> None:
+    path = tmp_path / "split.csv"
+    path.write_text(_two_for_one_split().replace(",50.5,", ",,"), encoding="utf-8")
+    prices = load(str(path))
+    assert np.isnan(prices.close.data[0]) and np.isnan(prices.open.data[0])
+    assert prices.close.data[1] == pytest.approx(51.5)
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_years_of_bars_with_gaps_load_like_pandas(tmp_path: Path, seed: int) -> None:
+    """Ten years of business days with holidays missing and a few empty
+    cells, checked value by value against pandas."""
+    import pandas as pd
+
+    rng = np.random.default_rng(seed)
+    days = pd.bdate_range("2015-01-01", "2024-12-31")
+    days = days[rng.random(len(days)) > 0.04]  # holidays and halts
+    close = 100 * np.cumprod(1 + rng.normal(0, 0.015, len(days)))
+    frame = pd.DataFrame(
+        {
+            "date": days.strftime("%Y-%m-%d"),
+            "open": close * (1 + rng.normal(0, 0.003, len(days))),
+            "high": close * 1.01,
+            "low": close * 0.99,
+            "close": close,
+            "volume": rng.integers(1_000_000, 9_000_000, len(days)),
+        }
+    )
+    blanks = rng.choice(len(frame), size=12, replace=False)
+    frame.loc[blanks, "close"] = np.nan
+    path = tmp_path / "decade.csv"
+    frame.to_csv(path, index=False)
+
+    prices = load(str(path))
+    oracle = pd.read_csv(path, parse_dates=["date"])
+    assert len(prices.close) == len(oracle) > 2400
+    for name in ("open", "high", "low", "close", "volume"):
+        np.testing.assert_allclose(getattr(prices, name).data, oracle[name].to_numpy())
+    np.testing.assert_array_equal(prices.dates, oracle["date"].to_numpy())
