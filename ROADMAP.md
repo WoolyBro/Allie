@@ -347,3 +347,10 @@ Verified clean without changes: stdlib functions registered once and never speci
 - **A language server** (hover types, go to definition): `:type` in the REPL and the checker's annotations are most of what hover needs.
 - **`--json` with `--audit`**: the audit's report is text only.
 - **Publishing the extension** to the VS Code Marketplace and Open VSX: needs a publisher account (not created).
+
+## v0.2 — Packaging (done)
+
+- [x] Distribution renamed `allie-lang`; the `allie` package and command unchanged; the version written once
+- [x] `pip install .` in a clean Python 3.11 venv, then every example with `--verify` from an empty directory
+- [x] A release workflow: on a version tag, build, `twine check`, test the wheel, publish with PyPI Trusted Publishing
+- [ ] Ayush: the one-time PyPI setup in `docs/releasing.md`, then the `v0.2.0` tag

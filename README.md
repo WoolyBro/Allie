@@ -131,13 +131,20 @@ Position at End                     flat
 
 ## Install
 
-Requires Python 3.11+. [`uv`](https://docs.astral.sh/uv/) handles the
-rest.
+Requires Python 3.11+.
+
+```bash
+pip install allie-lang       # the command and the package are both `allie`
+allie --version
+```
+
+To work on Allie itself, [`uv`](https://docs.astral.sh/uv/) handles the
+rest:
 
 ```bash
 git clone https://github.com/WoolyBro/Allie.git && cd Allie
 make install          # uv sync --group dev
-make test             # 1284 tests
+make test             # the test suite
 make check            # what CI runs: lint, formatting, types, tests with coverage
 make format           # fix lint findings and formatting in place
 make demo             # the 60-second demo, one beat per Enter
@@ -427,6 +434,9 @@ a train/test split in 50 lines.
 | [`docs/architecture.md`](docs/architecture.md) | per-stage design decisions, including what each stage deliberately does *not* do |
 | [`docs/keywords.md`](docs/keywords.md) | generated from `KEYWORD_ALIASES` — never hand-edited |
 | [`benchmarks/README.md`](benchmarks/README.md) | methodology and an honest reading of the numbers |
+| [`docs/case-study.md`](docs/case-study.md) | the look-ahead bug on ten real stocks, with every number |
+| [`docs/LEARNING.md`](docs/LEARNING.md) | each phase of 0.2: what changed, why, the alternative rejected, likely questions |
+| [`docs/releasing.md`](docs/releasing.md) | publishing to PyPI: the one-time setup and each release's steps |
 
 ## Benchmarks
 

@@ -6,10 +6,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 the version is below 1.0, a minor release may change the language in
 ways that break existing programs; each one is listed under **Changed**.
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-20
+
+A research release: portfolios, a sealed test set and walk-forward, with
+data snooping a compile error like look-ahead; editor support; and a
+package on PyPI.
 
 ### Changed
 
+- **Published as `allie-lang`.** `pip install allie-lang`; the package
+  you import and the `allie` command are unchanged. The version is
+  written once, in `allie/__init__.py`.
 - **Slang keywords are opt-in.** `ts`, `lowkey`, `Ahhh` and the other
   slang spellings are no longer keywords by default, so they can be used
   as ordinary names (`let fr = 1;`). A file whose first line is
@@ -112,5 +119,5 @@ The first version with a reviewed, tested core:
 - A quant standard library with one missing-value rule, and a benchmark
   harness with confidence intervals.
 
-[0.2.0]: https://github.com/WoolyBro/Allie/compare/fcb550f...HEAD
+[0.2.0]: https://github.com/WoolyBro/Allie/compare/fcb550f...v0.2.0
 [0.1.0]: https://github.com/WoolyBro/Allie/tree/fcb550f

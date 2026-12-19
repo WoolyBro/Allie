@@ -431,3 +431,89 @@ shape changes, the version changes, and the extension says plainly
 "update the one that's older", instead of showing confusing errors or
 nothing at all. A test checks that the version the extension expects
 and the version Allie writes are the same number.
+
+## Phase 6: a package anyone can install
+
+### What changed
+
+- Allie is now packaged as **`allie-lang`**, because the name `allie`
+  on PyPI belongs to someone else. You still `import allie` and run
+  `allie`: only the name you `pip install` changed.
+- The version number is written in one place, `allie/__init__.py`.
+  `pyproject.toml` reads it from there, and tests check that the VS
+  Code extension and the CHANGELOG agree with it.
+- The list of packages to include in the wheel is now found
+  automatically instead of written out by hand.
+- A **release workflow**: pushing a tag like `v0.2.0` builds the package,
+  checks it, installs it in a clean environment, runs the examples on
+  all three backends, and uploads it to PyPI.
+- Tested by hand too: `pip install .` into a brand-new Python 3.11
+  environment (the oldest version Allie supports), then every example,
+  run from an empty folder so the source code couldn't be used by
+  accident.
+
+### Why
+
+Up to now, trying Allie meant cloning the repository and learning
+`uv`. `pip install allie-lang` is one line anyone who has used Python
+already knows. The release has to be automatic and checked, because a
+version uploaded to PyPI can never be uploaded again, even after
+deleting it: a broken release can't be quietly fixed, only replaced
+with the next version.
+
+### The key decision, and the alternative
+
+**Trusted Publishing instead of an API token.** The usual way to upload
+from CI is to create a PyPI token and store it as a GitHub secret. But a
+secret can leak, through a log or a compromised dependency, and it works
+from anywhere until someone revokes it. With Trusted Publishing there is
+no secret: when the workflow runs, GitHub gives it a short-lived signed
+statement ("this is the release.yml workflow in WoolyBro/Allie, in the
+`pypi` environment"), and PyPI accepts an upload only with that
+statement. The setup is a form on PyPI, done once.
+
+**Rejected: triggering on any tag starting with `v`.** The brief said
+`v*`, but the repository already has tags like `v1.0-allie` that mark
+the build history. With `v*`, pushing one of those would try to
+publish. So the workflow only runs on version-shaped tags (`v1.2.3`),
+and its first step stops if the tag doesn't match the version in the
+code.
+
+**Also: fixing the README for PyPI without changing it on GitHub.**
+PyPI shows only the README, so its 20 relative links (to the case study,
+the docs, the examples) would all be broken there. Changing them to full
+URLs everywhere would make them point at `main` even when you're
+reading an older version. Instead, the release job rewrites them on its
+own copy, pinned to the release's tag, just before building. A test
+also checks that every relative link in the README points at a file
+that exists.
+
+### Questions an interviewer might ask
+
+**1. "What's the difference between an sdist and a wheel?"**
+
+An sdist (source distribution) is a zip of the source code plus the
+instructions to build it; installing it means running that build step on
+your machine. A wheel is the already-built result, ready to unpack into
+`site-packages`, so it installs faster and doesn't need build tools.
+Allie's wheel is "pure Python" (`py3-none-any`): its compiled pieces
+come from its dependencies (numpy, llvmlite), which publish their own
+wheels for each platform.
+
+**2. "How do you know the package works, and not just your checkout?"**
+
+When you run tests inside the repository, Python can import the source
+folder directly, so a file missing from the package would go unnoticed.
+The check installs the wheel into a new virtual environment, copies
+only the examples and their data into an empty folder, and runs them
+from there. It also confirmed that `allie.__file__` points into
+`site-packages`. The release workflow repeats this on every release.
+
+**3. "What happens if you push the wrong tag?"**
+
+If the tag doesn't match the version in `allie/__init__.py` (say `v0.3.0`
+while the code says `0.2.0`), the first step fails and nothing is built.
+If it matches, everything is built and tested, but with a required
+reviewer on the `pypi` environment, nothing is uploaded until Ayush
+clicks Approve. That's the last chance to stop, because PyPI never lets
+the same version be uploaded twice.
