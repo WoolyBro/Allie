@@ -630,19 +630,21 @@ one raises if it's called while no backtest is running.
 
 ## Keywords
 
-Every control-flow keyword has a second, informal spelling. The lexer
-resolves both to the same token, so they are fully interchangeable
-everywhere — verified end to end on all three backends in
-`tests/unit/test_keyword_alias_transparency.py`.
+Every control-flow keyword has a second, informal spelling, and it is
+**off by default**. Make the first line of a file `// allie: slang`, or
+pass `--slang` to `allie run`, `allie check` or `allie repl`, to turn it
+on. Then the lexer resolves both spellings to the same token, so they
+are fully interchangeable everywhere — verified end to end on all three
+backends in `tests/unit/test_keyword_alias_transparency.py`. With slang
+off, the slang words are ordinary names (`let fr = 1;` is fine).
 
 Lookup is **case-sensitive**: `Ahhh` is `while`; `ahhh` is an identifier.
 
-Quant keywords are canonical-only in v1. The alias mechanism would
-support them unchanged if that ever changes.
+Quant keywords and `and`/`or` have no slang spelling.
 
 <!-- BEGIN GENERATED KEYWORDS -- do not hand-edit; run scripts/generate_keywords_doc.py -->
 
-| Token | Canonical | Also accepted |
+| Token | Canonical | Slang (opt-in) |
 |---|---|---|
 | `LET` | `let` | `ts` |
 | `FUNC` | `func` | `be` |

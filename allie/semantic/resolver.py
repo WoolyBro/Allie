@@ -57,6 +57,7 @@ from allie.ast.nodes import (
     WhileStmt,
 )
 from allie.errors import DiagnosticBag, SourceSpan
+from allie.lexer.keywords import slang_hint
 
 
 class Scope:
@@ -237,7 +238,11 @@ class Resolver:
     # ---- expressions ----
 
     def _suggest(self, name: str) -> str | None:
-        """A "did you mean" hint when a declared name is a near miss."""
+        """A "did you mean" hint when a declared name is a near miss, or
+        a word that is a keyword only with slang on."""
+        slang = slang_hint(name)
+        if slang is not None:
+            return slang
         names = sorted(self.scope.visible_names())
         for candidate in names:
             if candidate.lower() == name.lower():

@@ -19,10 +19,11 @@ to LLVM and JIT-executes. Two things got merged into one language:
   `strategy`/`when`/`backtest` constructs with a real bar-by-bar
   backtest engine behind them.
 
-Plus a second spelling for every control-flow keyword — `ts` for `let`,
-`Ahhh` for `while`, `grindset` for `for`, `yeet` for `return`. That part
-is a joke. The implementation isn't: it's one extra column in a lookup
-table, which is the whole point (§3.1).
+Plus an opt-in second spelling for every control-flow keyword — `ts`
+for `let`, `Ahhh` for `while`, `grindset` for `for`, `yeet` for `return`
+— turned on by `// allie: slang` on a file's first line. That part is a
+joke, and off by default. The implementation isn't: it's one extra
+column in a lookup table, which is the whole point (§3.1).
 
 There are three execution backends — a tree-walking interpreter, an IR
 interpreter, and LLVM/MCJIT — and every test program runs through all
@@ -49,9 +50,9 @@ Answer: `0 + 2 + 6 = 8` (i=2 skipped). Here's what each stage does to it.
 ### Lex → tokens
 
 `allie/lexer/`. Characters to tokens, each carrying line and column.
-This is the *only* place slang aliases exist: `ts` and `let` both become
-`TokenType.LET` right here, and nothing downstream can tell which was
-written.
+This is the *only* place slang spellings exist: with slang on, `ts` and
+`let` both become `TokenType.LET` right here, and nothing downstream can
+tell which was written.
 
 ### Parse → AST
 
@@ -229,20 +230,33 @@ source before lexing, or to branch in the lexer. Both are bad: a
 rewriter breaks column numbers in error messages, and a branch means
 every downstream stage could in principle learn which spelling was used.
 
-Instead `KEYWORD_ALIASES` maps *both* spellings to the same `TokenType`:
+Instead one table gives each keyword its token, its canonical spelling
+and its slang spelling:
 
 ```python
-"let": TokenType.LET,     "ts": TokenType.LET,
-"while": TokenType.WHILE, "Ahhh": TokenType.WHILE,
+KEYWORDS = (
+    (TokenType.LET, "let", "ts"),
+    (TokenType.WHILE, "while", "Ahhh"),
+    ...,
+)
 ```
 
-The lexer does one dict lookup and never branches on which it found. By
-the time the parser runs, the distinction doesn't exist. Adding an alias
-is one line, and it works everywhere — parser, type checker, IR, LLVM —
-for free.
+Two dicts are built from it: canonical spellings only, and both. The
+lexer picks one when it starts — both if the file's first line is
+`// allie: slang` or it was asked for `--slang`, canonical otherwise —
+then does one dict lookup per word and never branches on which spelling
+it found. By the time the parser runs, the distinction doesn't exist.
+Adding a spelling is one line, and it works everywhere — parser, type
+checker, IR, LLVM — for free.
 
-`docs/keywords.md` is *generated* from that dict, with a test that fails
-if the doc drifts from the code.
+Slang is off by default because it costs credibility with exactly the
+readers a finance language wants, and because it reserves useful names:
+with slang off, `fr` and `be` are ordinary variables. A slang word used
+as a keyword with slang off (`ts x: Int = 1;`) gets an error that says
+so and names both fixes.
+
+`docs/keywords.md` is *generated* from that table, with a test that
+fails if the doc drifts from the code.
 
 Lookup is deliberately case-sensitive: `Ahhh` is `while`, `ahhh` is an
 ordinary identifier. That's an easy thing to trip over in a live demo,

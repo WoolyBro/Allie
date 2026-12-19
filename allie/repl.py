@@ -56,9 +56,12 @@ class Session:
     """The state of one REPL session. `submit` takes one complete input
     and returns whether it was accepted."""
 
-    def __init__(self, out: TextIO | None = None, err: TextIO | None = None) -> None:
+    def __init__(
+        self, out: TextIO | None = None, err: TextIO | None = None, *, slang: bool = False
+    ) -> None:
         self.out = out or sys.stdout
         self.err = err or sys.stderr
+        self.slang = slang
         self.reset()
 
     def reset(self) -> None:
@@ -118,7 +121,7 @@ class Session:
         return str(statement.expression.inferred_type)
 
     def _check(self, source: str, *, keep: bool = True) -> Program | None:
-        lexer = Lexer(source)
+        lexer = Lexer(source, slang=self.slang)
         diagnostics = DiagnosticBag()
         program = Parser(lexer.scan_tokens(), diagnostics).parse()
         if lexer.errors:
@@ -184,7 +187,7 @@ def _open_brackets(text: str) -> int:
     return depth
 
 
-def run_repl(stdin: TextIO | None = None) -> int:
+def run_repl(stdin: TextIO | None = None, *, slang: bool = False) -> int:
     stdin = stdin or sys.stdin
     interactive = stdin.isatty()
     if interactive:
@@ -193,7 +196,7 @@ def run_repl(stdin: TextIO | None = None) -> int:
         except ImportError:
             pass
         print(f"allie {allie.__version__} -- statements end with ';', :help for commands")
-    session = Session()
+    session = Session(slang=slang)
     buffer: list[str] = []
     while True:
         prompt = "... " if buffer else ">>> "

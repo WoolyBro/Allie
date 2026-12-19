@@ -114,11 +114,14 @@ Scroll to the end: the LLVM IR after LLVM's own `-O2`.
 > Python with memory tracing on, which made the JIT look 11× faster than
 > it is. I found that and fixed it."
 
-**"Why the weird keywords?"** *(`ts`, `Ahhh`, `grindset`)*
-> "Mostly for fun. But the implementation is the interesting part: it's
-> one lookup table with two columns, so the lexer maps both spellings to
-> the same token and nothing downstream can tell which you wrote. Adding
-> one is a single line and it works through the whole compiler."
+**"Why the weird keywords?"** *(`ts`, `Ahhh`, `grindset`, if they've
+seen them)*
+> "Mostly for fun, and off by default — you turn them on with
+> `// allie: slang` at the top of a file. But the implementation is the
+> interesting part: it's one lookup table with two columns, so the lexer
+> maps both spellings to the same token and nothing downstream can tell
+> which you wrote. Adding one is a single line and it works through the
+> whole compiler."
 
 **"What would you do next?"**
 > "The quant side, where it's thinnest. Several symbols at once, with

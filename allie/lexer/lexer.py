@@ -10,9 +10,11 @@ for people writing Allie rather than reading this file):
 - **Comments** are `// to end of line` and `/* block */`. Block comments
   nest, so commenting out a region that already contains one works.
 - **Identifiers** are ASCII: `[A-Za-z_][A-Za-z0-9_]*`. Keyword lookup is
-  a single case-sensitive dict lookup in `KEYWORD_ALIASES` (`Ahhh` is
-  `while`, `ahhh` is an identifier), and the lexer never branches on
-  which spelling of a keyword it saw -- nothing downstream can tell.
+  a single case-sensitive dict lookup: in the canonical spellings by
+  default, in canonical and slang spellings when the file's first line
+  is `// allie: slang` or the lexer is made with `slang=True`
+  (allie.lexer.keywords). The lexer never branches on which spelling of
+  a keyword it saw -- nothing downstream can tell.
 - **Numbers**: `42`, `3.14`, `1e-4`, `2.5E6`, `10_000`. A fractional
   part or an exponent makes a Float. `_` may only sit between two
   digits. A digit is required on both sides of `.`: `1.` lexes as
@@ -55,7 +57,7 @@ import string
 import unicodedata
 
 from allie.lexer.errors import LexError
-from allie.lexer.keywords import KEYWORD_ALIASES
+from allie.lexer.keywords import CANONICAL_KEYWORDS, KEYWORD_ALIASES, wants_slang
 from allie.lexer.tokens import Token, TokenType
 
 _SIMPLE_SINGLE_CHAR: dict[str, TokenType] = {
@@ -118,8 +120,10 @@ _ESCAPES_HINT = 'valid escapes are \\n \\t \\r \\" \\\\'
 
 
 class Lexer:
-    def __init__(self, source: str) -> None:
+    def __init__(self, source: str, *, slang: bool = False) -> None:
         self.source = source
+        # Which spellings are keywords: slang too, only if asked for.
+        self._keywords = KEYWORD_ALIASES if slang or wants_slang(source) else CANONICAL_KEYWORDS
         self.start = 0
         self.current = 0
         self.line = 1
@@ -381,7 +385,7 @@ class Lexer:
         assert tail is not None  # a `*` pattern always matches, possibly empty
         self._advance_within_line(tail.end())
         lexeme = self.source[self.start : self.current]
-        self._add_token(KEYWORD_ALIASES.get(lexeme, TokenType.IDENTIFIER))
+        self._add_token(self._keywords.get(lexeme, TokenType.IDENTIFIER))
 
     # ---- invalid input ----
 

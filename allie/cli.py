@@ -123,11 +123,11 @@ def _read_source(source_path: Path) -> str | None:
 
 
 def check_source(
-    source: str, *, debug_tokens: bool = False, debug_ast: bool = False
+    source: str, *, debug_tokens: bool = False, debug_ast: bool = False, slang: bool = False
 ) -> Program | None:
     """Every static pass: lex, parse, resolve, type-check, look-ahead.
     Returns the checked program, or None after printing every error."""
-    program = type_check_source(source, debug_tokens=debug_tokens)
+    program = type_check_source(source, debug_tokens=debug_tokens, slang=slang)
     if program is None or not lookahead_ok(program, source):
         return None
     if debug_ast:
@@ -137,10 +137,13 @@ def check_source(
     return program
 
 
-def type_check_source(source: str, *, debug_tokens: bool = False) -> Program | None:
+def type_check_source(
+    source: str, *, debug_tokens: bool = False, slang: bool = False
+) -> Program | None:
     """The passes up to and including type checking. Returns the typed
-    program, or None after printing every error."""
-    lexer = Lexer(source)
+    program, or None after printing every error. `slang` turns the slang
+    keyword spellings on, as `// allie: slang` on the first line does."""
+    lexer = Lexer(source, slang=slang)
     tokens = lexer.scan_tokens()
     if debug_tokens:
         print("=== TOKENS ===")
@@ -209,6 +212,7 @@ def run_pipeline(
     verify: bool = False,
     trace: bool = False,
     timing: bool = False,
+    slang: bool = False,
 ) -> int:
     """Runs `source_path` end to end. Returns a process exit code."""
     source = _read_source(source_path)
@@ -225,6 +229,7 @@ def run_pipeline(
             verify=verify,
             trace=trace,
             timing=timing,
+            slang=slang,
         )
     except _InternalError as error:
         return _report_internal_error(error.__cause__ or error, known=True)
@@ -247,9 +252,10 @@ def _run_source(
     verify: bool,
     trace: bool,
     timing: bool,
+    slang: bool,
 ) -> int:
     phases = _Phases()
-    program = check_source(source, debug_tokens=debug_tokens, debug_ast=debug_ast)
+    program = check_source(source, debug_tokens=debug_tokens, debug_ast=debug_ast, slang=slang)
     if program is None:
         return EXIT_PROGRAM_ERROR
     phases.lap("front end")
@@ -505,7 +511,7 @@ def _execute_verified(program: Program, source: str, *, optimize: bool) -> int:
 # ---- check ----
 
 
-def check_files(paths: Sequence[Path], *, audit: bool = False) -> int:
+def check_files(paths: Sequence[Path], *, audit: bool = False, slang: bool = False) -> int:
     """`allie check`: the static passes over every file, every error
     reported, nothing run -- unless `audit`, which then also runs each
     program that type-checks through the look-ahead audit, even one the
@@ -516,7 +522,7 @@ def check_files(paths: Sequence[Path], *, audit: bool = False) -> int:
         if source is None:
             unreadable += 1
             continue
-        program = type_check_source(source)
+        program = type_check_source(source, slang=slang)
         if program is None:
             failed += 1
             continue
@@ -547,9 +553,13 @@ def _audit(program: Program, source: str) -> bool:
 # ---- arguments ----
 
 
+_SLANG_HELP = "turn on the slang keyword spellings (ts, lowkey, ...), as `// allie: slang` does"
+
+
 def add_run_arguments(parser: argparse.ArgumentParser, *, default_backend: str) -> None:
     """The `run` options -- shared with main.py so the two can't drift."""
     parser.add_argument("file", type=Path, help="an Allie source file (.qs), or - for stdin")
+    parser.add_argument("--slang", action="store_true", help=_SLANG_HELP)
     parser.add_argument(
         "--backend",
         choices=BACKENDS,
@@ -641,12 +651,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="also run each program once per bar, its data cut after that bar, and report "
         "any trading decision that changes (a look-ahead leak, shown by experiment)",
     )
+    check.add_argument("--slang", action="store_true", help=_SLANG_HELP)
 
-    subparsers.add_parser(
+    repl = subparsers.add_parser(
         "repl",
         help="an interactive session",
         description="Type statements and expressions; each is checked and run as you go.",
     )
+    repl.add_argument("--slang", action="store_true", help=_SLANG_HELP)
     return parser
 
 
@@ -671,13 +683,14 @@ def main(argv: list[str] | None = None) -> int:
             verify=args.verify,
             trace=args.trace,
             timing=args.timing,
+            slang=args.slang,
         )
     if args.command == "check":
-        return check_files(args.files, audit=args.audit)
+        return check_files(args.files, audit=args.audit, slang=args.slang)
     if args.command == "repl":
         from allie.repl import run_repl
 
-        return int(run_repl())
+        return int(run_repl(slang=args.slang))
     parser.print_help()
     return EXIT_USAGE
 

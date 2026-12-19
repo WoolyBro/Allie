@@ -1,12 +1,14 @@
 # Keywords
 
-Generated from `allie/lexer/keywords.py`'s `KEYWORD_ALIASES` -- do not hand-edit; run `python scripts/generate_keywords_doc.py` after changing that dict. `tests/unit/test_lexer.py` fails if this file drifts from the code.
+Generated from `allie/lexer/keywords.py`'s `KEYWORDS` table -- do not hand-edit; run `python scripts/generate_keywords_doc.py` after changing that table. `tests/unit/test_lexer.py` fails if this file drifts from the code.
 
-Lookup is case-sensitive: `Ahhh` (while) and `ahhh` are different tokens.
+Slang spellings are **off by default**: `ts` and `fr` are ordinary names. A file whose first line is `// allie: slang` turns them on, and so does `--slang` on the command line. Both spellings of a keyword produce the same token, so nothing after the lexer can tell which was written.
 
-Quant keywords (`strategy`, `when`, `crosses_above`, `crosses_below`, `backtest`, `on`, `from`, `to`, `with`) are canonical-only in v1 -- the mechanism supports slang aliases for them uniformly later without touching the lexer.
+Lookup is case-sensitive: `Ahhh` (while) and `ahhh` are different words.
 
-| Token | Canonical | Also accepted |
+Quant keywords (`strategy`, `when`, `crosses_above`, `crosses_below`, `backtest`, `on`, `from`, `to`, `with`) and `and`/`or` have no slang spelling.
+
+| Token | Canonical | Slang (opt-in) |
 |---|---|---|
 | `LET` | `let` | `ts` |
 | `FUNC` | `func` | `be` |

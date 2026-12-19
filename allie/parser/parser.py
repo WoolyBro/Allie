@@ -86,7 +86,7 @@ from allie.ast.nodes import (
     WhileStmt,
 )
 from allie.errors import DiagnosticBag, SourceSpan
-from allie.lexer.keywords import KEYWORD_ALIASES
+from allie.lexer.keywords import KEYWORD_ALIASES, KEYWORDS, slang_hint
 from allie.lexer.tokens import Token, TokenType
 
 MAX_NESTING = 64
@@ -153,16 +153,7 @@ def _whole_number(expr: Expr) -> int | None:
     return None
 
 
-def _canonical_spellings() -> dict[TokenType, str]:
-    """The first spelling listed for each keyword token is its canonical
-    one (`let`, not `ts`) -- see allie/lexer/keywords.py."""
-    canonical: dict[TokenType, str] = {}
-    for spelling, token_type in KEYWORD_ALIASES.items():
-        canonical.setdefault(token_type, spelling)
-    return canonical
-
-
-_CANONICAL = _canonical_spellings()
+_CANONICAL: dict[TokenType, str] = {token: canonical for token, canonical, _ in KEYWORDS}
 
 
 class _ParseError(Exception):
@@ -900,7 +891,21 @@ class Parser:
         )
 
     def _error_at(self, span: SourceSpan, message: str, *, hint: str | None = None) -> None:
-        self.diagnostics.error(message, span, hint=hint)
+        self.diagnostics.error(message, span, hint=hint or self._slang_hint())
+
+    def _slang_hint(self) -> str | None:
+        """With slang off, `ts x = 1;` is the name `ts` followed by a
+        stray `x` -- say so when a slang word sits at or just before the
+        error."""
+        nearby = [self._peek()]
+        if self.current > 0:
+            nearby.append(self._previous())
+        for token in nearby:
+            if token.type is TokenType.IDENTIFIER:
+                hint = slang_hint(token.lexeme)
+                if hint is not None:
+                    return hint
+        return None
 
     def _error_expected(self, message: str, *, hint: str | None = None) -> None:
         """Reports `message` against the next token. When that token is on
@@ -942,7 +947,7 @@ def _describe(token: Token) -> str:
     """How a token is named in "found ..." messages."""
     if token.type == TokenType.EOF:
         return "end of file"
-    if token.lexeme in KEYWORD_ALIASES:
+    if token.type is not TokenType.IDENTIFIER and token.lexeme in KEYWORD_ALIASES:
         return f"keyword '{token.lexeme}'"
     lexeme = token.lexeme if len(token.lexeme) <= 24 else token.lexeme[:21] + "..."
     if token.type == TokenType.STRING:

@@ -12,7 +12,7 @@ read [`how-it-works.md`](how-it-works.md) instead.
  source (.qs)
      │
      ▼  allie/lexer/              Lexer          → tokens (line/col on each)
-     │                                             slang aliases resolved HERE, nowhere else
+     │                                             opt-in slang spellings resolved HERE, nowhere else
      ▼  allie/parser/parser.py    Parser         → allie/ast/nodes.py (dataclass AST)
      │                                             errors collect into a DiagnosticBag
      ▼  allie/semantic/           Resolver       → scope + jump-placement checks
@@ -45,13 +45,16 @@ implementations to go unnoticed.
 **Does:** characters → tokens, each carrying line, column and source
 offset (the lexeme is always the exact source slice, which a test checks
 against every program in the repo). Resolves keyword spellings through
-one `KEYWORD_ALIASES` dict, so `ts` and `let` both emit `TokenType.LET`.
+one keyword table (`allie/lexer/keywords.py`), so with slang on, `ts` and
+`let` both emit `TokenType.LET`. Slang is off unless the file's first line
+is `// allie: slang` or the run says `--slang`; then `ts` is just a name.
 The full lexical rules are in `docs/grammar.md` "Lexical structure".
 
-**Why:** the alias table is the entire implementation of the slang
-keywords feature. Putting it here — a single dict lookup with no
-branching — means every later stage is automatically spelling-agnostic,
-and adding an alias is one line.
+**Why:** the table is the entire implementation of the slang keywords
+feature. Putting it here — a single dict lookup with no branching, in
+one of two views of the table — means every later stage is automatically
+spelling-agnostic, and adding a spelling is one line. Off by default,
+because a finance reader shouldn't meet `yeet` before `return`.
 
 **Does not:** branch on which spelling it saw, or expose that
 information downstream. It also does not lowercase identifiers: lookup

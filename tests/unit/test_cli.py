@@ -405,3 +405,51 @@ def test_the_llvm_backend_is_not_loaded_to_run_the_interpreters(tmp_path: Path) 
         [sys.executable, "-c", probe, str(path)], capture_output=True, text=True, check=True
     )
     assert done.stdout.split() == ["1", "False"]
+
+
+# ---- slang is opt-in ----
+
+_SLANG = "ts x: Int = 2;\nlowkey x == 2 { print(fr); }\n"
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_slang_needs_the_flag_or_the_pragma(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], backend: str
+) -> None:
+    path = _write(tmp_path, _SLANG)
+    assert main(["run", str(path), "--backend", backend]) == 1
+    assert "slang is off" in capsys.readouterr().err
+    assert main(["run", "--slang", str(path), "--backend", backend]) == 0
+    assert capsys.readouterr().out == "True\n"
+    path.write_text("// allie: slang\n" + _SLANG, encoding="utf-8")
+    assert main(["run", str(path), "--backend", backend]) == 0
+    assert capsys.readouterr().out == "True\n"
+
+
+def test_check_and_main_py_take_the_flag_too(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import importlib.util
+
+    path = _write(tmp_path, _SLANG)
+    assert main(["check", str(path)]) == 1
+    assert main(["check", "--slang", str(path)]) == 0
+    capsys.readouterr()
+    spec = importlib.util.spec_from_file_location(
+        "allie_main_py", Path(__file__).parents[2] / "main.py"
+    )
+    assert spec is not None and spec.loader is not None
+    main_py = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(main_py)
+    assert main_py.main(["--slang", str(path)]) == 0
+    assert capsys.readouterr().out == "True\n"
+
+
+def test_the_repl_takes_the_flag() -> None:
+    import io
+
+    from allie.repl import Session
+
+    out, err = io.StringIO(), io.StringIO()
+    assert not Session(out, err).submit("ts x: Int = 1;")
+    assert Session(out, err, slang=True).submit("ts x: Int = 1;")

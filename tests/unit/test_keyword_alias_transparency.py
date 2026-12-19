@@ -11,6 +11,8 @@ pass every lexer test.
 
 Each pair below is the same program twice, once canonical and once
 goofy, asserted to produce byte-identical output on all three backends.
+Slang is opt-in, so both are lexed with it on -- the canonical spellings
+are keywords either way.
 Every alias in `KEYWORD_ALIASES` is covered, and a test fails if a new
 alias is added without a pair here.
 """
@@ -122,7 +124,7 @@ PAIRS: list[tuple[str, str, str, tuple[str, ...]]] = [
 
 def _run(source: str, backend: str) -> str:
     reset_strategy_registry()
-    tokens = Lexer(source).scan_tokens()
+    tokens = Lexer(source, slang=True).scan_tokens()
     parser = Parser(tokens)
     program = parser.parse()
     assert not parser.diagnostics.has_errors(), parser.diagnostics.diagnostics

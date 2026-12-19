@@ -1,3 +1,4 @@
+// allie: slang
 // Pure-CS family: recursion and scalar arithmetic.
 func factorial(n: Int) -> Int {
     lowkey n <= 1 { yeet 1; } nahhh { yeet n * factorial(n - 1); }

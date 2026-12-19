@@ -36,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
         verify=args.verify,
         trace=args.trace,
         timing=args.timing,
+        slang=args.slang,
     )
 
 

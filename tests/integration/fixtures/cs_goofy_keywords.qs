@@ -1,3 +1,4 @@
+// allie: slang
 // Pure-CS family: every control-flow construct written in slang
 // spellings. The lexer resolves these to the identical TokenTypes, so
 // this must behave exactly like cs_loops.qs's first half.

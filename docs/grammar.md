@@ -118,8 +118,10 @@ with the offending line, a caret, and often a `help:` line:
   a `{`, the hint names an inner block whose `}` is indented less than
   the line that opened it, which is usually where a brace is actually
   missing.
-- A keyword used as a name says so, including slang spellings:
-  `let ts = 1;` → "'ts' is reserved as another spelling of 'let'".
+- A keyword used as a name says so, including slang spellings when
+  slang is on: `let ts = 1;` → "'ts' is reserved as another spelling of
+  'let'". With slang off, `let ts = 1;` is fine, and a slang word used
+  as a keyword (`ts x: Int = 1;`) gets a hint saying slang is off.
 - Recovery is local: after an error the parser resumes at the next
   statement, never skips past the `}` that closes the current block, and
   a broken `when` clause only costs that clause.
@@ -148,10 +150,11 @@ comment        → "//" (any but newline)* | "/*" (any | comment)* "*/"
 - **Comments** are `//` to end of line, or `/* ... */`. Block comments
   nest, so a region containing one can itself be commented out.
 - **Identifiers and keywords** are ASCII and case-sensitive: `Ahhh` is
-  `while`, `ahhh` is an identifier. Slang keyword aliases (`ts` for
-  `let`, ... — `allie/lexer/keywords.py`) resolve to the same token as
-  the canonical spelling, so every production above is
-  spelling-agnostic by construction.
+  `while`, `ahhh` is an identifier. Slang keyword spellings (`ts` for
+  `let`, ... — `allie/lexer/keywords.py`) are off by default; with
+  `// allie: slang` as the file's first line, or `--slang`, they resolve
+  to the same token as the canonical spelling, so every production above
+  is spelling-agnostic by construction.
 - **Numbers**: `42`, `3.14`, `1e-4`, `2.5E6`, `10_000`. A fractional part
   or an exponent makes the literal a `Float`; otherwise it's an `Int`,
   which must fit in a signed 64-bit integer. `_` separates digits and

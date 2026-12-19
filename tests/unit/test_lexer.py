@@ -13,7 +13,14 @@ import pytest
 
 from allie.cli import run_pipeline
 from allie.lexer.errors import LexError
-from allie.lexer.keywords import KEYWORD_ALIASES, render_keywords_markdown
+from allie.lexer.keywords import (
+    CANONICAL_KEYWORDS,
+    KEYWORD_ALIASES,
+    KEYWORDS,
+    SLANG_KEYWORDS,
+    render_keywords_markdown,
+    wants_slang,
+)
 from allie.lexer.lexer import Lexer
 from allie.lexer.tokens import Token, TokenType
 
@@ -642,18 +649,56 @@ def test_render_without_a_matching_source_line_falls_back_to_str() -> None:
 def test_keyword_lookup_is_case_sensitive() -> None:
     # "Ahhh" (capital A) is WHILE; "ahhh" (lowercase) is just an identifier.
     # Easy live-demo mistake -- this is why it's asserted explicitly.
-    assert Lexer("Ahhh").scan_tokens()[0].type == TokenType.WHILE
-    assert Lexer("ahhh").scan_tokens()[0].type == TokenType.IDENTIFIER
+    assert Lexer("Ahhh", slang=True).scan_tokens()[0].type == TokenType.WHILE
+    assert Lexer("ahhh", slang=True).scan_tokens()[0].type == TokenType.IDENTIFIER
 
 
 @pytest.mark.parametrize("spelling", sorted(KEYWORD_ALIASES))
 def test_keyword_alias_matches_canonical_token_type(spelling: str) -> None:
-    tokens = Lexer(spelling).scan_tokens()
+    tokens = Lexer(spelling, slang=True).scan_tokens()
     assert tokens[0].type == KEYWORD_ALIASES[spelling]
 
 
+# ---- slang is opt-in ----
+
+
+@pytest.mark.parametrize("spelling", sorted(SLANG_KEYWORDS))
+def test_with_slang_off_a_slang_word_is_an_ordinary_name(spelling: str) -> None:
+    assert Lexer(spelling).scan_tokens()[0].type == TokenType.IDENTIFIER
+
+
+@pytest.mark.parametrize("spelling", sorted(CANONICAL_KEYWORDS))
+def test_canonical_keywords_are_keywords_either_way(spelling: str) -> None:
+    for slang in (False, True):
+        assert Lexer(spelling, slang=slang).scan_tokens()[0].type == CANONICAL_KEYWORDS[spelling]
+
+
+@pytest.mark.parametrize(
+    ("source", "slang_on"),
+    [
+        ("// allie: slang\nts", True),
+        ("   //   allie: slang   \nts", True),  # spaces around it are fine
+        ("\ufeff// allie: slang\nts", True),  # after a byte-order mark
+        ("// a comment first\n// allie: slang\nts", False),  # only the first line counts
+        ("// allie: slang please\nts", False),
+        ("ts // allie: slang", False),
+    ],
+    ids=["pragma", "spaced", "after-bom", "second-line", "other-text", "trailing"],
+)
+def test_the_pragma_is_the_whole_first_line(source: str, slang_on: bool) -> None:
+    ts = next(t for t in Lexer(source).scan_tokens() if t.lexeme == "ts")
+    assert (ts.type == TokenType.LET) is slang_on
+    assert wants_slang(source) is slang_on
+
+
+def test_the_table_has_one_canonical_spelling_per_keyword() -> None:
+    tokens = [token for token, _, _ in KEYWORDS]
+    assert len(tokens) == len(set(tokens))
+    assert not set(CANONICAL_KEYWORDS) & set(SLANG_KEYWORDS)
+
+
 def test_mixed_canonical_goofy_and_quant_keywords_coexist() -> None:
-    source = "ts x be lowkey Ahhh strategy when crosses_above backtest on from to"
+    source = "// allie: slang\nts x be lowkey Ahhh strategy when crosses_above backtest on from to"
     assert _types(source) == [
         TokenType.LET,  # ts
         TokenType.IDENTIFIER,  # x

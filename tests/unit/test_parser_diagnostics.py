@@ -118,8 +118,8 @@ def test_unclosed_brace_names_the_inner_block_whose_brace_is_misindented() -> No
 @pytest.mark.parametrize(
     ("source", "keyword", "hint_fragment"),
     [
-        ("let ts = 1;", "ts", "another spelling of 'let'"),
-        ("let fr = 1;", "fr", "another spelling of 'true'"),
+        ("// allie: slang\nlet ts = 1;", "ts", "another spelling of 'let'"),
+        ("// allie: slang\nlet fr = 1;", "fr", "another spelling of 'true'"),
         ("let to = 1;", "to", "'to' is a keyword"),
         ("func while(a: Int) -> Int { return a; }", "while", "'while' is a keyword"),
     ],
@@ -133,6 +133,27 @@ def test_keyword_used_as_a_name_is_explained_and_recovered(
     assert diagnostics[0].hint is not None and hint_fragment in diagnostics[0].hint
     # Recovery uses the keyword as the name, so the statement still parses.
     assert len(program.statements) == 1
+
+
+@pytest.mark.parametrize("source", ["let ts = 1;", "let fr = 1;", "func be() -> Int { return 1; }"])
+def test_with_slang_off_slang_words_are_free_names(source: str) -> None:
+    program, diagnostics = _parse(source)
+    assert diagnostics == []
+    assert len(program.statements) == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "column"),
+    [("ts x: Int = 1;", 4), ("lowkey true { print(1); }", 8), ("let x: Int = 1; yeet x;", 22)],
+    ids=["let", "if", "return"],
+)
+def test_a_slang_word_with_slang_off_is_explained(source: str, column: int) -> None:
+    _, diagnostics = _parse(source)
+    assert diagnostics, source
+    first = diagnostics[0]
+    assert first.span.column == column
+    assert first.hint is not None and "slang is off" in first.hint
+    assert "// allie: slang" in first.hint
 
 
 @pytest.mark.parametrize(
@@ -435,10 +456,10 @@ def test_cli_prints_parse_errors_with_context(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = tmp_path / "p.qs"
-    path.write_text("let ts = 1;\n", encoding="utf-8")
+    path.write_text("let to = 1;\n", encoding="utf-8")
     assert run_pipeline(path) == 1
     captured = capsys.readouterr()
-    assert "  let ts = 1;\n      ^^\n  help: 'ts' is reserved" in captured.err
+    assert "  let to = 1;\n      ^^\n  help: 'to' is a keyword" in captured.err
     assert captured.out == ""  # diagnostics never mix with program output
 
 
