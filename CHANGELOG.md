@@ -39,6 +39,11 @@ ways that break existing programs; each one is listed under **Changed**.
   tutorial-style pandas look-ahead bugs beside the honest backtest, the
   same strategy rejected by Allie's compiler, and a 160-backtest sweep
   judged with the deflated Sharpe ratio and Holm and Benjamini-Hochberg.
+- `playground/`: Allie in the browser, with nothing to install. The tree
+  and IR interpreters run on Pyodide; the editor highlights Allie,
+  underlines diagnostics where the CLI points, charts every backtest's
+  equity, and puts the whole program in a shareable link. Playwright
+  smoke tests run in CI; publishing to GitHub Pages is a manual workflow.
 
 ### Fixed
 

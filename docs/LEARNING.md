@@ -174,3 +174,75 @@ and numpy, and on these files it takes 16 ms against pandas' 8 ms. It
 also checks every date and cell and applies split adjustment, which
 pandas doesn't. For a research tool, 8 ms extra to read ten years of
 data for ten stocks doesn't matter; a silent bad row would.
+
+---
+
+## Phase 3: a playground in the browser
+
+### What changed
+
+`playground/` is a web page where anyone can write and run Allie with
+nothing installed. It has an editor with Allie's colours, five examples,
+Run / Check / Audit buttons, the same error messages as the terminal
+(with the culprit underlined in the editor), a chart of each backtest's
+equity, and a Share button that puts the whole program in the link.
+
+### Why
+
+Most people who would be impressed by Allie — a quant, an admissions
+reader — won't install Python to find out. A link they can click, where
+`cheat_demo` gets stopped in front of them, does more than any README.
+
+### The key decision, and the alternative
+
+**Decision: run the real compiler in the browser, with Pyodide.**
+Pyodide is CPython compiled to WebAssembly, with numpy. The page loads
+it, unpacks a zip of the `allie` package, and calls `allie.cli.main` —
+the same function the `allie` command calls. So the playground can't
+drift from the real thing: there is no second implementation to keep in
+step. The cost is a 10 MB download the first time; the page says so
+while it loads.
+
+**Rejected: a server that runs Allie and sends back the output.** It
+would start instantly, and could even run the LLVM backend. But it costs
+money to keep running, needs protecting from people running endless
+loops on it, and would have to be kept up forever. A static page costs
+nothing and can't be abused. The LLVM backend is the one casualty: it
+needs `llvmlite`, which can't run in a browser, so the playground offers
+the two interpreters, and a test makes sure nothing on its path imports
+`llvmlite`.
+
+**Also rejected: loading CodeMirror from a CDN** at run time. Its
+packages share one core, and pieces fetched separately can end up with
+two copies of it, which breaks in confusing ways. esbuild bundles them
+into one file at build time instead, from exact versions in
+`package-lock.json`.
+
+### Questions an interviewer might ask
+
+**1. "How does Python run in a browser at all?"**
+
+Browsers run WebAssembly, a compact instruction format that's almost as
+fast as native code. Pyodide is the normal CPython interpreter (written
+in C) compiled to WebAssembly, plus packages like numpy compiled the
+same way. So Allie's Python code runs unchanged; it just thinks it's on
+a small computer with its own file system, which is why the page writes
+the price file into that file system before running anything.
+
+**2. "How does a shared link work without a database?"**
+
+The link *is* the program. The page compresses the code with the
+browser's built-in `CompressionStream` (the same "deflate" as zip
+files), turns the bytes into URL-safe text, and puts it after
+`#code=`. Opening the link reverses that. Nothing is stored anywhere,
+and the part after `#` is never even sent to the server.
+
+**3. "How do you test a web page automatically?"**
+
+Playwright drives a real browser from a script: open the page, wait for
+"Ready", choose `cheat_demo`, click Run, and check that the text
+"look-ahead bias" appears and the editor underlines the culprit. It
+runs in CI on every change that could break the page. The Python half is
+also tested without a browser, including one test that blocks
+`llvmlite` completely and runs every example, so the browser's
+limitation can't sneak back in.

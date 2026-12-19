@@ -23,6 +23,10 @@ from 2013 to 2018. Done honestly, the same rule scores 0.47 — below the
 0.85 of simply holding the stocks. The [case study](docs/case-study.md)
 has every number, and the Allie version that refuses to compile.
 
+**Try it in a browser, with nothing to install:** the
+[playground](playground/README.md) runs the real compiler through
+Pyodide. Pick `cheat_demo`, press Run, and watch it refuse.
+
 Two more things it checks for you:
 
 - **Luck.** Try twenty versions of a strategy and the best one will look
