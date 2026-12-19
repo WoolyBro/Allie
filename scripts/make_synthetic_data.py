@@ -61,7 +61,7 @@ def main() -> None:
         rows = walk(seed, price, drift, vol, int(keep.sum()))
         path = OUT / f"{ticker}.csv"
         with path.open("w", newline="") as handle:
-            writer = csv.writer(handle)
+            writer = csv.writer(handle, lineterminator="\n")
             writer.writerow(["date", "open", "high", "low", "close", "volume"])
             for date, row in zip(dates[keep], rows, strict=True):
                 writer.writerow([str(date), *row])
