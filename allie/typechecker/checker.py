@@ -89,13 +89,16 @@ from allie.ast.nodes import (
     LetStmt,
     Logical,
     NumberLiteral,
+    Portfolio,
     Program,
     ReturnStmt,
+    SplitStmt,
     Stmt,
     StrategyDecl,
     StringLiteral,
     TypeAnnotation,
     Unary,
+    WalkForwardStmt,
     WhenClause,
     WhileStmt,
     Widen,
@@ -115,6 +118,7 @@ from allie.typechecker.types import (
     PRICE_SERIES,
     STRATEGY,
     STRING,
+    TEST_SET,
     VOID,
     FunctionType,
     SeriesType,
@@ -247,6 +251,9 @@ class TypeChecker:
         self._builtin_names: frozenset[str] = frozenset()
         self._reported_undefined: set[str] = set()
         self._in_when_action = 0  # nesting depth; order builtins are allowed inside
+        # Strategies by name, as declared so far; a backtest needs to know
+        # whether one has a price parameter.
+        self._strategies: dict[str, StrategyDecl] = {}
 
     def check(self, program: Program) -> None:
         """Checks the whole program, collecting every error into
@@ -335,6 +342,10 @@ class TypeChecker:
             self._check_expr(stmt.increment)
             self._check_stmt(stmt.body)
             self._pop_scope()
+        elif isinstance(stmt, SplitStmt):
+            self._check_split(stmt)
+        elif isinstance(stmt, WalkForwardStmt):
+            self._check_walk_forward(stmt)
         elif isinstance(stmt, (BreakStmt, ContinueStmt, ImportStmt)):
             pass
         elif isinstance(stmt, ReturnStmt):
@@ -478,11 +489,39 @@ class TypeChecker:
         # Bound before the clauses are checked so a `backtest` can resolve
         # it through the same TypeEnvironment as any other name.
         self.env.define(stmt.name, STRATEGY)
+        earlier = self._strategies.get(stmt.name)
+        if earlier is not None and earlier is not stmt and (earlier.param or stmt.param):
+            self._error(
+                stmt.span,
+                f"a strategy named '{stmt.name}' is already declared at {earlier.span}",
+                hint="a strategy with a price parameter needs a name of its own: "
+                "its conditions are compiled under it",
+            )
+        self._strategies[stmt.name] = stmt
+        param = stmt.param
+        if param is not None and param.type_annotation is not None:
+            declared = self._resolve_type_annotation(param.type_annotation)
+            if declared not in (PRICE_SERIES, ERROR):
+                self._error(
+                    param.span,
+                    f"a strategy's parameter is the series it runs on, a PriceSeries; "
+                    f"got {declared}",
+                    hint=f"strategy {stmt.name}({param.name}: PriceSeries)",
+                )
         for clause in stmt.when_clauses:
-            self._check_when_clause(clause)
+            self._check_when_clause(clause, stmt)
 
-    def _check_when_clause(self, clause: WhenClause) -> None:
-        condition = self._value(clause.condition)
+    def _check_when_clause(self, clause: WhenClause, strategy: StrategyDecl) -> None:
+        if strategy.param is None:
+            condition = self._value(clause.condition)
+        else:
+            # Computed at each backtest, as a function of the parameter --
+            # so, like a nested function, it can't read an enclosing
+            # function's locals.
+            self._push_scope(function=f"strategy {strategy.name}")
+            self.env.define(strategy.param.name, PRICE_SERIES)
+            condition = self._value(clause.condition)
+            self._pop_scope()
         if condition not in (SeriesType(BOOL), ERROR):
             if condition == BOOL:
                 hint = "this is one true/false value; compare whole series, e.g. 'rsi < 30.0'"
@@ -501,23 +540,29 @@ class TypeChecker:
 
     def _check_backtest(self, stmt: BacktestStmt | Backtest) -> Type:
         strategy_type = self.env.get(stmt.strategy_name)
+        strategy = self._strategies.get(stmt.strategy_name)
         if strategy_type is None:
             self._error(stmt.span, f"undefined strategy '{stmt.strategy_name}'")
         elif strategy_type not in (STRATEGY, ERROR):
             self._error(
                 stmt.span, f"'{stmt.strategy_name}' is not a strategy (it is {strategy_type})"
             )
+        has_param = strategy is not None and strategy.param is not None
 
-        # `on SYM` names a variable holding a PriceSeries.
-        symbol_type = self.env.get(stmt.symbol)
-        if symbol_type is None:
-            self._error(stmt.span, f"undefined name '{stmt.symbol}'")
-        elif symbol_type not in (PRICE_SERIES, ERROR):
-            self._error(
-                stmt.span,
-                f"backtest symbol '{stmt.symbol}' must be a PriceSeries, got {symbol_type}",
-                hint='load one with load("prices.csv")',
-            )
+        if stmt.portfolio is not None:
+            self._check_portfolio(stmt, stmt.portfolio, has_param, strategy_type)
+        else:
+            # `on SYM` names a variable holding a PriceSeries, or a test set
+            # (what may be done with one is allie/semantic/snooping.py's).
+            symbol_type = self.env.get(stmt.symbol)
+            if symbol_type is None:
+                self._error(stmt.span, f"undefined name '{stmt.symbol}'")
+            elif symbol_type not in (PRICE_SERIES, TEST_SET, ERROR):
+                self._error(
+                    stmt.span,
+                    f"backtest symbol '{stmt.symbol}' must be a PriceSeries, got {symbol_type}",
+                    hint='load one with load("prices.csv")',
+                )
 
         self._check_backtest_options(stmt)
         for bound in (stmt.start, stmt.end):
@@ -529,6 +574,104 @@ class TypeChecker:
                     hint="bars are counted 0, 1, 2, ...; len(AAPL.close) is one past the last",
                 )
         return BACKTEST_RESULT
+
+    def _check_portfolio(
+        self,
+        stmt: BacktestStmt | Backtest,
+        portfolio: Portfolio,
+        has_param: bool,
+        strategy_type: Type | None,
+    ) -> None:
+        if not has_param and strategy_type == STRATEGY:
+            self._error(
+                stmt.span,
+                f"a portfolio backtest needs a strategy with a price parameter, so its "
+                f"conditions are computed for each asset; '{stmt.strategy_name}' has none",
+                hint=f"strategy {stmt.strategy_name}(p: PriceSeries) "
+                "{ when SMA(p.close, 20) ... }",
+            )
+        seen: set[str] = set()
+        for name in portfolio.symbols:
+            if name in seen:
+                self._error(portfolio.span, f"'{name}' is listed twice in the portfolio")
+            seen.add(name)
+            symbol_type = self.env.get(name)
+            if symbol_type is None:
+                self._undefined(name, portfolio.span)
+            elif symbol_type not in (PRICE_SERIES, TEST_SET, ERROR):
+                self._error(
+                    portfolio.span,
+                    f"portfolio symbol '{name}' must be a PriceSeries, got {symbol_type}",
+                    hint='load one with load("prices.csv")',
+                )
+        if portfolio.weights is not None:
+            total = 0.0
+            for i, weight in enumerate(portfolio.weights):
+                weight_type = self._value(weight)
+                if not is_assignable(weight_type, FLOAT):
+                    self._error(weight.span, f"a weight must be a Float, got {weight_type}")
+                    continue
+                portfolio.weights[i] = weight = _coerce(weight, weight_type, FLOAT)
+                literal = _literal_value(weight)
+                if isinstance(literal, (int, float)):
+                    if literal < 0:
+                        self._error(weight.span, f"a weight can't be negative, got {literal}")
+                    total += float(literal)
+            if total > 1.0 + 1e-9:
+                self._error(
+                    portfolio.span,
+                    f"the weights add up to {total:g}; they can add up to at most 1",
+                    hint="what the weights leave over stays in cash",
+                )
+        for option in stmt.options:
+            if option.name in ("stop_loss", "take_profit"):
+                self._error(
+                    option.span,
+                    f"'{option.name}' isn't supported in a portfolio backtest yet",
+                    hint="backtest the assets one at a time to use stops",
+                )
+
+    def _check_split_source(self, source: Expr, keyword: str) -> None:
+        source_type = self._value(source)
+        if source_type not in (PRICE_SERIES, ERROR):
+            self._error(
+                source.span,
+                f"{keyword} needs a PriceSeries, got {source_type}",
+                hint='load one with load("prices.csv")',
+            )
+
+    def _check_split(self, stmt: SplitStmt) -> None:
+        """Types only: where a split may go, and what may be done with its
+        test set, is allie/semantic/snooping.py's business."""
+        self._check_split_source(stmt.source, "split")
+        at_type = self._value(stmt.at)
+        if at_type not in (INT, FLOAT, ERROR):
+            self._error(
+                stmt.at.span,
+                f"'at' is a fraction of the bars (a Float, 0.7) or a bar index (an Int, 700); "
+                f"got {at_type}",
+            )
+        literal = _literal_value(stmt.at)
+        if isinstance(literal, float) and not 0.0 < literal < 1.0:
+            self._error(stmt.at.span, f"a fraction must be between 0 and 1, got {literal}")
+        elif isinstance(literal, int) and not isinstance(literal, bool) and literal < 1:
+            self._error(stmt.at.span, f"the split needs at least one training bar, got {literal}")
+        self.env.define(stmt.train, PRICE_SERIES)
+        self.env.define(stmt.test, TEST_SET)
+
+    def _check_walk_forward(self, stmt: WalkForwardStmt) -> None:
+        self._check_split_source(stmt.source, "walk_forward")
+        folds_type = self._value(stmt.folds)
+        if folds_type not in (INT, ERROR):
+            self._error(stmt.folds.span, f"the number of folds must be an Int, got {folds_type}")
+        literal = _literal_value(stmt.folds)
+        if isinstance(literal, int) and not isinstance(literal, bool) and literal < 1:
+            self._error(stmt.folds.span, f"folds must be at least 1, got {literal}")
+        self._push_scope()
+        self.env.define(stmt.train, PRICE_SERIES)
+        self.env.define(stmt.test, TEST_SET)
+        self._check_statements(stmt.body.statements)
+        self._pop_scope()
 
     def _check_backtest_options(self, stmt: BacktestStmt | Backtest) -> None:
         """The `with` clause: known names, each once, values of the
@@ -640,6 +783,17 @@ class TypeChecker:
             )
         captured = self._captured_from(scope)
         if captured is not None:
+            if (
+                captured.startswith("strategy ")
+                or self.env.function is not None
+                and (self.env.function.startswith("strategy "))
+            ):
+                return self._error(
+                    expr.span,
+                    f"'{expr.name}' is a local variable of the enclosing function '{captured}'",
+                    hint="a strategy with a price parameter computes its conditions at each "
+                    "backtest, so they can only use the parameter and module-level variables",
+                )
             return self._error(
                 expr.span,
                 f"'{expr.name}' is a local variable of the enclosing function '{captured}'",
@@ -670,7 +824,9 @@ class TypeChecker:
         obj_type = self._value(expr.obj)
         if obj_type == ERROR:
             return ERROR
-        fields = _FIELDS.get(obj_type)
+        # A test set has a PriceSeries's fields; reading one is a data-
+        # snooping error (allie/semantic/snooping.py), not a type error.
+        fields = _FIELDS.get(PRICE_SERIES if obj_type == TEST_SET else obj_type)
         if fields is not None:
             field_type = fields.get(expr.name)
             if field_type is not None:
@@ -719,7 +875,7 @@ class TypeChecker:
                 self._error(expr.span, f"cannot assign to undefined name '{expr.name}'")
             return ERROR
         declared, scope = found
-        if isinstance(declared, FunctionType) or declared == STRATEGY:
+        if isinstance(declared, FunctionType) or declared in (STRATEGY, TEST_SET):
             return self._error(expr.span, f"cannot assign to '{expr.name}': it is not a variable")
         captured = self._captured_from(scope)
         if captured is not None:

@@ -107,6 +107,15 @@ class StrategyType(_SingletonType):
     _name = "Strategy"
 
 
+class TestSetType(_SingletonType):
+    """The sealed half of `split S at f into train, test` (allie/quant/
+    splits.py): it can only be backtested, once. Like Strategy, it's
+    introduced by its construct and can't be written as an annotation."""
+
+    __test__ = False  # not a pytest test class, despite the name
+    _name = "TestSet"
+
+
 class AnyType(_SingletonType):
     """Top type: is_assignable(source, ANY) is always True (see
     is_assignable below). Exists only for builtin signatures: `print`
@@ -154,6 +163,7 @@ DATE_RANGE = DateRangeType()
 PRICE_SERIES = PriceSeriesType()
 BACKTEST_RESULT = BacktestResultType()
 STRATEGY = StrategyType()
+TEST_SET = TestSetType()
 ANY = AnyType()
 ELEMENTWISE = ElementwiseType()
 ELEMENTWISE_INT = ElementwiseIntType()
@@ -223,6 +233,9 @@ class FunctionType(Type):
 # guarding against a future change accidentally adding such a rule.
 _WIDENING: dict[tuple[str, str], bool] = {
     (str(INT), str(FLOAT)): True,
+    # Typed as the PriceSeries it is, so a misuse of a test set type-checks
+    # and reaches allie/semantic/snooping.py, which explains why it's one.
+    (str(TEST_SET), str(PRICE_SERIES)): True,
 }
 
 

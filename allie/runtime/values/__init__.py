@@ -15,7 +15,7 @@ stdlib against (docs/spec.md records the revision).
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -121,11 +121,18 @@ class StrategyValue:
     an indicator after declaring a strategy can't change the strategy on
     one backend only. Action bodies are typed loosely (`Any`) for the
     same circular-import reason `Closure.body` is.
+
+    A strategy with a price parameter -- `strategy S(p: PriceSeries)` --
+    is the exception: its conditions are functions of `p`, so they are
+    kept compiled (`conditions`) and computed at each backtest, for the
+    series it runs on. Its `clauses` then hold no signal (None).
     """
 
     name: str
-    clauses: list[tuple[BoolSeriesValue, Any]]
+    clauses: Sequence[tuple[BoolSeriesValue | None, Any]]
     defining_env: Environment
+    param: str | None = None
+    conditions: tuple[Any, ...] = ()
 
 
 @dataclass(eq=False)

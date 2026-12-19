@@ -53,12 +53,9 @@ from collections.abc import Callable
 from typing import Any, TypeVar
 
 from allie.ir.interpreter import _apply_binop, _apply_unary
+from allie.quant import runtime_calls
 from allie.quant.backtest_engine import (
     BacktestResult,
-    add_strategy_clause,
-    declare_strategy,
-    run_registered_backtest,
-    set_backtest_option,
 )
 from allie.runtime.elementwise import series_literal
 from allie.runtime.errors import AllieNameError, AllieRuntimeError, AllieValueError
@@ -189,17 +186,11 @@ def call_builtin_bridge(
     handles = [arg0, arg1, arg2, arg3][:argc]
     args = [unbox(h) for h in handles]
 
-    if name == "__strategy_declare":
-        declare_strategy(args[0])
-        return 0
-    if name == "__strategy_clause":
-        add_strategy_clause(args[0], args[1])
-        return 0
-    if name == "__backtest_option":
-        set_backtest_option(args[0], args[1])
-        return 0
-    if name == "__backtest_run":
-        return box(run_registered_backtest(args[0], args[1], args[2], args[3]))
+    if name in runtime_calls.CALLS:
+        # strategy / backtest / split / walk_forward: the same table the
+        # IR interpreter uses (allie/quant/runtime_calls.py).
+        result = runtime_calls.CALLS[name](*args)
+        return 0 if result is None else box(result)
     if name not in BUILTINS:
         raise AllieValueError(f"cannot call undefined function '{name}'")
     _, fn = BUILTINS[name]

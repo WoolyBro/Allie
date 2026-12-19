@@ -51,6 +51,7 @@ from contextlib import contextmanager
 from typing import NamedTuple, TypeVar
 
 from allie.ast.nodes import (
+    ALL_BARS,
     ArrayLiteral,
     Assignment,
     Backtest,
@@ -75,13 +76,16 @@ from allie.ast.nodes import (
     Logical,
     NumberLiteral,
     Param,
+    Portfolio,
     Program,
     ReturnStmt,
+    SplitStmt,
     Stmt,
     StrategyDecl,
     StringLiteral,
     TypeAnnotation,
     Unary,
+    WalkForwardStmt,
     WhenClause,
     WhileStmt,
 )
@@ -144,6 +148,13 @@ class _BacktestParts(NamedTuple):
     start: Expr
     end: Expr
     options: list[BacktestOption]
+    portfolio: Portfolio | None
+    bounds_given: bool
+
+
+# Words that are keywords only where they appear, so they stay free as
+# names everywhere else -- `let split: Int = 100;` is still fine.
+_REBALANCE_RULES = ("never", "daily", "weekly", "monthly")
 
 
 def _whole_number(expr: Expr) -> int | None:
@@ -287,7 +298,13 @@ class Parser:
     def _strategy_declaration(self) -> StrategyDecl:
         start_span = self._span(self._previous())
         name_token = self._consume(TokenType.IDENTIFIER, "expected a strategy name")
-        opening = self._consume(TokenType.LBRACE, "expected '{' after the strategy name")
+        param = self._strategy_param() if self._check(TokenType.LPAREN) else None
+        opening = self._consume(
+            TokenType.LBRACE,
+            "expected '{' after the strategy's parameter"
+            if param is not None
+            else "expected '{' after the strategy name",
+        )
 
         when_clauses: list[WhenClause] = []
         while not self._check(TokenType.RBRACE) and not self._is_at_end():
@@ -302,7 +319,25 @@ class Parser:
                 self._skip_to_next_when()
         self._expect_closing(TokenType.RBRACE, opening, "strategy body")
 
-        return StrategyDecl(span=start_span, name=name_token.lexeme, when_clauses=when_clauses)
+        return StrategyDecl(
+            span=start_span, name=name_token.lexeme, when_clauses=when_clauses, param=param
+        )
+
+    def _strategy_param(self) -> Param | None:
+        """`(p: PriceSeries)`: the one series a strategy's conditions are
+        computed on, bound at each backtest. Any other number is reported,
+        and the body still parsed (with the first parameter, if any), so
+        one mistake doesn't cascade into errors about the braces."""
+        opening = self._advance()
+        params = self._comma_separated(TokenType.RPAREN, self._param)
+        self._expect_closing(TokenType.RPAREN, opening, "parameter list")
+        if len(params) != 1:
+            self._error_at(
+                self._span(opening),
+                f"a strategy takes one parameter, the series it runs on; found {len(params)}",
+                hint="strategy Trend(p: PriceSeries) { when SMA(p.close, 20) ... }",
+            )
+        return params[0] if params else None
 
     def _when_clause(self) -> WhenClause:
         start_span = self._span(self._previous())
@@ -360,7 +395,60 @@ class Parser:
             return self._backtest_statement()
         if self._match(TokenType.LBRACE):
             return self._block(self._previous())
+        if self._starts("split"):
+            return self._split_statement()
+        if self._starts("walk_forward"):
+            return self._walk_forward_statement()
         return self._expr_statement()
+
+    def _starts(self, word: str) -> bool:
+        """`split` / `walk_forward` begin a statement only when a name
+        follows: `split AAPL at ...`. Otherwise they're ordinary names."""
+        token = self._peek()
+        following = self.tokens[self.current + 1] if self.current + 1 < len(self.tokens) else token
+        return (
+            token.type == TokenType.IDENTIFIER
+            and token.lexeme == word
+            and following.type == TokenType.IDENTIFIER
+        )
+
+    def _word(self, word: str, message: str) -> Token:
+        """A contextual keyword: an identifier spelt `word`."""
+        if self._check(TokenType.IDENTIFIER) and self._peek().lexeme == word:
+            return self._advance()
+        self._error_expected(message)
+        raise _ParseError
+
+    def _split_statement(self) -> SplitStmt:
+        span = self._span(self._advance())
+        source = self._term()
+        self._word("at", "expected 'at' after the series to split, e.g. 'at 0.7'")
+        at = self._term()
+        train, test = self._train_and_test("split")
+        self._consume(TokenType.SEMICOLON, "expected ';' after the split")
+        return SplitStmt(span=span, source=source, at=at, train=train, test=test)
+
+    def _walk_forward_statement(self) -> WalkForwardStmt:
+        span = self._span(self._advance())
+        source = self._term()
+        self._word("folds", "expected 'folds' after the series, e.g. 'folds 4'")
+        folds = self._term()
+        train, test = self._train_and_test("walk_forward")
+        opening = self._consume(TokenType.LBRACE, "expected '{' to begin the walk-forward body")
+        body = self._block(opening)
+        return WalkForwardStmt(
+            span=span, source=source, folds=folds, train=train, test=test, body=body
+        )
+
+    def _train_and_test(self, keyword: str) -> tuple[str, str]:
+        """`into train, test`: the names the two parts are bound to."""
+        self._word("into", f"expected 'into train, test' in the {keyword}")
+        train = self._consume(TokenType.IDENTIFIER, "expected a name for the training part")
+        self._consume(TokenType.COMMA, "expected ',' between the two names")
+        test = self._consume(TokenType.IDENTIFIER, "expected a name for the test part")
+        if train.lexeme == test.lexeme:
+            self._error_at(self._span(test), "the two parts need different names")
+        return train.lexeme, test.lexeme
 
     def _block(self, opening: Token) -> Block:
         """`opening` is the `{`, already consumed."""
@@ -482,28 +570,88 @@ class Parser:
             TokenType.IDENTIFIER, "expected a strategy name after 'backtest'"
         )
         self._consume(TokenType.ON, "expected 'on' after the strategy name")
-        symbol_token = self._consume(TokenType.IDENTIFIER, "expected a symbol name after 'on'")
-        self._consume(TokenType.FROM, "expected 'from' after the symbol")
-        start_token = self._peek()
-        start = self._bar_bound("from")
-        self._consume(TokenType.TO, "expected 'to' after the start bar")
-        end = self._bar_bound("to")
-
-        literal_start, literal_end = _whole_number(start), _whole_number(end)
-        if literal_start is not None and literal_end is not None and literal_start >= literal_end:
-            self._error_at(
-                self._span(start_token),
-                f"empty bar range: 'from {literal_start} to {literal_end}' selects no bars",
-                hint="the range is [from, to), so 'to' must be greater than 'from'",
-            )
+        portfolio: Portfolio | None = None
+        if self._check(TokenType.LBRACKET):
+            portfolio = self._portfolio()
+            symbol = ""
+        else:
+            symbol = self._consume(
+                TokenType.IDENTIFIER, "expected a symbol name, or a list of them, after 'on'"
+            ).lexeme
+        bounds_given = self._match(TokenType.FROM)
+        if bounds_given:
+            start_token = self._peek()
+            start = self._bar_bound("from")
+            self._consume(TokenType.TO, "expected 'to' after the start bar")
+            end = self._bar_bound("to")
+            literal_start, literal_end = _whole_number(start), _whole_number(end)
+            if (
+                literal_start is not None
+                and literal_end is not None
+                and literal_start >= literal_end
+            ):
+                self._error_at(
+                    self._span(start_token),
+                    f"empty bar range: 'from {literal_start} to {literal_end}' selects no bars",
+                    hint="the range is [from, to), so 'to' must be greater than 'from'",
+                )
+        else:
+            start = NumberLiteral(span=start_span, value=0)
+            end = NumberLiteral(span=start_span, value=ALL_BARS)
         options = self._backtest_options() if self._match(TokenType.WITH) else []
         return _BacktestParts(
             span=start_span,
             strategy_name=strategy_token.lexeme,
-            symbol=symbol_token.lexeme,
+            symbol=symbol,
             start=start,
             end=end,
             options=options,
+            portfolio=portfolio,
+            bounds_given=bounds_given,
+        )
+
+    def _portfolio(self) -> Portfolio:
+        """`[AAPL, MSFT] (weights equal | weights [w, ...])? (rebalance R)?`"""
+        opening = self._advance()
+        names = self._comma_separated(
+            TokenType.RBRACKET,
+            lambda: self._consume(TokenType.IDENTIFIER, "expected a symbol name in the list"),
+        )
+        self._expect_closing(TokenType.RBRACKET, opening, "list of symbols")
+        if not names:
+            self._error_at(self._span(opening), "a portfolio needs at least one symbol")
+        weights: list[Expr] | None = None
+        if self._check(TokenType.IDENTIFIER) and self._peek().lexeme == "weights":
+            self._advance()
+            if self._check(TokenType.LBRACKET):
+                weights_opening = self._advance()
+                weights = self._comma_separated(TokenType.RBRACKET, self._term)
+                self._expect_closing(TokenType.RBRACKET, weights_opening, "list of weights")
+                if len(weights) != len(names):
+                    self._error_at(
+                        self._span(weights_opening),
+                        f"{len(weights)} weight{'s' if len(weights) != 1 else ''} for "
+                        f"{len(names)} symbol{'s' if len(names) != 1 else ''}",
+                        hint="give one weight per symbol, or write 'weights equal'",
+                    )
+            else:
+                self._word("equal", "expected 'equal' or a list of weights after 'weights'")
+        rebalance = "never"
+        if self._check(TokenType.IDENTIFIER) and self._peek().lexeme == "rebalance":
+            self._advance()
+            rule = self._peek()
+            if rule.type != TokenType.IDENTIFIER or rule.lexeme not in _REBALANCE_RULES:
+                self._error_expected(
+                    "expected how often to rebalance after 'rebalance'",
+                    hint="rebalance never, daily, weekly or monthly",
+                )
+                raise _ParseError
+            rebalance = self._advance().lexeme
+        return Portfolio(
+            span=self._span(opening),
+            symbols=[name.lexeme for name in names],
+            weights=weights,
+            rebalance=rebalance,
         )
 
     def _backtest_options(self) -> list[BacktestOption]:

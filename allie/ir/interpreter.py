@@ -58,13 +58,10 @@ from allie.ir.instructions import (
     UnaryOp,
     writes,
 )
+from allie.quant import runtime_calls
 from allie.quant.backtest_engine import (
     BacktestResult,
-    add_strategy_clause,
-    declare_strategy,
     register_when_body,
-    run_registered_backtest,
-    set_backtest_option,
 )
 from allie.runtime import elementwise
 from allie.runtime.environment import Environment
@@ -498,17 +495,11 @@ def _call_target(
 ) -> Callable[[list[Value], Environment], Value]:
     if name == "__make_series":
         return lambda args, globals_env: elementwise.series_literal(list(args))
-    if name == "__strategy_declare":
-        return lambda args, globals_env: declare_strategy(args[0])  # type: ignore[arg-type]
-    if name == "__strategy_clause":
-        return lambda args, globals_env: add_strategy_clause(args[0], args[1])  # type: ignore[arg-type]
-    if name == "__backtest_option":
-        return lambda args, globals_env: set_backtest_option(args[0], args[1])  # type: ignore[arg-type]
-    if name == "__backtest_run":
-        return lambda args, globals_env: cast(
-            Value,
-            run_registered_backtest(args[0], args[1], args[2], args[3]),  # type: ignore[arg-type]
-        )
+    if name in runtime_calls.CALLS:
+        # strategy / backtest / split / walk_forward: one implementation,
+        # shared with the LLVM bridge (allie/quant/runtime_calls.py).
+        run = runtime_calls.CALLS[name]
+        return lambda args, globals_env: cast(Value, run(*args))
     if name in functions:
         program, params = functions[name]
 

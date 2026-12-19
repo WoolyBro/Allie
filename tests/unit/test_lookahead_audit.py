@@ -116,7 +116,19 @@ def test_which_backtests_run_is_a_decision_too() -> None:
     assert report.leaks[0].backtest == 0  # the program's, not one backtest's
 
 
-@pytest.mark.parametrize("example", sorted(path.name for path in (_ROOT / "examples").glob("*.qs")))
+# snooping_demo.qs is rejected for data snooping, not look-ahead, and
+# can't run at all (it evaluates a test set twice, which raises), so the
+# audit has no verdict to compare. tests/integration/test_examples.py checks
+# it fails for its stated reason.
+_NOT_AUDITABLE = {"snooping_demo.qs"}
+
+
+@pytest.mark.parametrize(
+    "example",
+    sorted(
+        path.name for path in (_ROOT / "examples").glob("*.qs") if path.name not in _NOT_AUDITABLE
+    ),
+)
 def test_every_example_the_analysis_accepts_passes_the_audit(example: str) -> None:
     program = _checked((_ROOT / "examples" / example).read_text())
     assert audit(program).clean == _accepted(program)  # only cheat_demo is rejected

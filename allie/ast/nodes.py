@@ -164,12 +164,30 @@ class BacktestOption:
     value: Expr
 
 
+# The end bar of a backtest written without `from ... to ...`: past any
+# real data, so the engine's clamp to the bars there are makes it "every
+# bar". Fits a 64-bit Int on every backend.
+ALL_BARS = 2**62
+
+
+@dataclass(kw_only=True)
+class Portfolio:
+    """`on [AAPL, MSFT] weights equal rebalance monthly`: the assets of a
+    portfolio backtest (allie/quant/portfolio.py). `weights` is None for
+    `weights equal`, the default."""
+
+    span: SourceSpan
+    symbols: list[str]
+    weights: list[Expr] | None = None
+    rebalance: str = "never"
+
+
 @dataclass(kw_only=True)
 class Backtest(Expr):
     """`backtest S on SYMBOL from N to M` used as a value: it runs the
     backtest and evaluates to its result (`r.sharpe`, `r.returns`, ...)
     instead of printing the results table, which the statement form
-    does."""
+    does. Fields as in BacktestStmt."""
 
     span: SourceSpan
     strategy_name: str
@@ -177,6 +195,8 @@ class Backtest(Expr):
     start: Expr
     end: Expr
     options: list[BacktestOption] = field(default_factory=list)
+    portfolio: Portfolio | None = None
+    bounds_given: bool = True
     inferred_type: Any = field(default=None, repr=False, compare=False)
 
 
@@ -293,16 +313,22 @@ class WhenClause:
 
 @dataclass(kw_only=True)
 class StrategyDecl(Stmt):
+    """`strategy S { ... }`, or `strategy S(p: PriceSeries) { ... }`, whose
+    conditions are computed for each series it's backtested on, with `p`
+    bound to that series -- what a portfolio or a test set needs."""
+
     span: SourceSpan
     name: str
     when_clauses: list[WhenClause]
+    param: Param | None = None
 
 
 @dataclass(kw_only=True)
 class BacktestStmt(Stmt):
     """`backtest S on SYMBOL from N to M;`. The bounds are Int
-    expressions -- `from 0 to split`, `from split to len(c)` -- so a
-    train/test split is two backtests over one variable."""
+    expressions -- `from 0 to split`, `from split to len(c)`. Without
+    them (`bounds_given` false) the parser writes `from 0 to ALL_BARS`:
+    every bar. A portfolio backtest has `portfolio` set and no `symbol`."""
 
     span: SourceSpan
     strategy_name: str
@@ -310,6 +336,32 @@ class BacktestStmt(Stmt):
     start: Expr
     end: Expr
     options: list[BacktestOption] = field(default_factory=list)
+    portfolio: Portfolio | None = None
+    bounds_given: bool = True
+
+
+@dataclass(kw_only=True)
+class SplitStmt(Stmt):
+    """`split AAPL at 0.7 into train, test;` (allie/quant/splits.py)."""
+
+    span: SourceSpan
+    source: Expr
+    at: Expr
+    train: str
+    test: str
+
+
+@dataclass(kw_only=True)
+class WalkForwardStmt(Stmt):
+    """`walk_forward AAPL folds 4 into train, test { ... }`: the body runs
+    once per fold, with that fold's `train` and `test`."""
+
+    span: SourceSpan
+    source: Expr
+    folds: Expr
+    train: str
+    test: str
+    body: Block
 
 
 @dataclass(kw_only=True)

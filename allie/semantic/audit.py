@@ -11,9 +11,13 @@ independently, at run time, straight from its definition:
 `load(...)` cut to bars 0..t, and compares what every backtest decided at
 the bars both runs had:
 
-- whether each `when` condition held,
-- the orders its actions placed, and their sizes,
+- whether each `when` condition held (for each asset, in a portfolio),
+- the orders its actions placed, their sizes and their assets,
 - the trades that closed -- by a signal, a stop or a take-profit.
+
+With several files, "the bars after t" means after a date: every file is
+cut at the same moment, the t-th date of all their dates together (or,
+if they have no dates, at bar t). A portfolio's bars are that calendar.
 
 A difference anywhere is a decision that knew about a bar it shouldn't
 have. So is a difference in *which* backtests run.
@@ -30,7 +34,10 @@ it can't be told apart. It runs the program once per bar, on the
 tree-walking interpreter. A backtest whose range depends on how many
 bars there are (`from 0 to len(c) / 2`) covers different bars in the
 shorter runs, and isn't compared there; nor is a run that fails, such as
-one cut before a backtest's first bar.
+one cut before a backtest's first bar. The same goes for a split at a
+fraction of the bars, and for walk-forward folds: their windows move
+with the bar count, so only a split at a bar index (`split AAPL at 700
+into ...`) has its test-set backtest compared.
 """
 
 from __future__ import annotations
@@ -118,6 +125,7 @@ def audit(
     loader = _Loader()
     full = _run(program, loader, None)
     assert full is not None
+    loader.settle()
     cuts = range(1, loader.bars) if keep is None else keep
     leaks: dict[tuple[int, str], Leak] = {}
     compared = skipped = 0
@@ -140,12 +148,28 @@ def audit(
 
 class _Loader:
     """`load`, with the files read once and every series cut to the first
-    `kept` bars on request."""
+    `kept` bars of the calendar on request."""
 
     def __init__(self) -> None:
         self._load = BUILTINS["load"][1]
         self._loaded: dict[str, PriceSeriesValue] = {}
         self.bars = 0
+        # Every file's dates together, if they all have dates (settle()).
+        self._calendar: np.ndarray | None = None
+
+    def settle(self) -> None:
+        """After the full run: if every file it loaded has dates, the cuts
+        are made by date, the same moment in each."""
+        loaded = list(self._loaded.values())
+        if loaded and all(len(prices.dates) for prices in loaded):
+            self._calendar = np.unique(np.concatenate([prices.dates for prices in loaded]))
+            self.bars = len(self._calendar)
+
+    def _kept(self, prices: PriceSeriesValue, kept: int) -> int:
+        """How many of this file's bars come no later than calendar bar `kept`."""
+        if self._calendar is None or not len(prices.dates):
+            return kept
+        return int(np.searchsorted(prices.dates, self._calendar[kept - 1], side="right"))
 
     def load(self, path: str, kept: int | None) -> PriceSeriesValue:
         prices = self._loaded.get(path)
@@ -154,7 +178,7 @@ class _Loader:
             self.bars = max(self.bars, len(prices.close))
         if kept is None:
             return prices
-        window = slice(0, kept)
+        window = slice(0, self._kept(prices, kept))
         return PriceSeriesValue(
             open=SeriesValue(prices.open.data[window]),
             high=SeriesValue(prices.high.data[window]),
@@ -212,18 +236,21 @@ def _differences(
 ) -> Iterable[tuple[str, int, str, str]]:
     """(what, at which bar, with all the bars, with `kept`) for each kind
     of decision that differs: the first difference of each."""
-    # The last bar both runs decided at. A backtest's end can move with the
-    # bar count (`to floor(len(c) * 0.7)`): only the bars both covered count.
-    last = min(kept, f.end, s.end) - 1
-    for clause, (a, b) in enumerate(zip(f.signals, s.signals, strict=True), start=1):
+    # The last bar both runs decided at: the shorter run's data ends at its
+    # own bar count (with several files, not every one has every date), and
+    # a backtest's end can move with it (`to floor(len(c) * 0.7)`): only the
+    # bars both covered count.
+    last = min(s.bars or kept, f.end, s.end) - 1
+    labels = f.signal_labels or tuple(f"'when' clause {n}" for n in range(1, len(f.signals) + 1))
+    for label, a, b in zip(labels, f.signals, s.signals, strict=True):
         differs = np.flatnonzero(a[f.start : last + 1] != b[f.start : last + 1])
         if differs.size:
             bar = f.start + int(differs[0])
-            yield f"'when' clause {clause}", bar, _truth(a[bar]), _truth(b[bar])
+            yield label, bar, _truth(a[bar]), _truth(b[bar])
 
     upto = last - f.start  # in the backtest's own bars, as orders and trades count them
-    orders_full = _by_bar((bar, x) for bar, x in f.orders if bar <= upto)
-    orders_short = _by_bar((bar, x) for bar, x in s.orders if bar <= upto)
+    orders_full = _by_bar((bar, order) for bar, order in _orders_of(f) if bar <= upto)
+    orders_short = _by_bar((bar, order) for bar, order in _orders_of(s) if bar <= upto)
     for bar in sorted(orders_full.keys() | orders_short.keys()):
         a_orders, b_orders = orders_full.get(bar, []), orders_short.get(bar, [])
         if not _same_orders(a_orders, b_orders):
@@ -258,13 +285,22 @@ def _close(a: float, b: float) -> bool:
     return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12) or (math.isnan(a) and math.isnan(b))
 
 
-def _same_orders(a: list[float], b: list[float]) -> bool:
-    return len(a) == len(b) and all(_close(x, y) for x, y in zip(a, b, strict=True))
+def _orders_of(record: BacktestRecord) -> list[tuple[int, tuple[str, float]]]:
+    """Each order as (bar, (asset, size)); the asset is "" for one symbol."""
+    assets = record.order_assets or ("",) * len(record.orders)
+    return [(bar, (asset, x)) for (bar, x), asset in zip(record.orders, assets, strict=True)]
+
+
+def _same_orders(a: list[tuple[str, float]], b: list[tuple[str, float]]) -> bool:
+    return len(a) == len(b) and all(
+        x[0] == y[0] and _close(x[1], y[1]) for x, y in zip(a, b, strict=True)
+    )
 
 
 def _same_trades(a: list[Trade], b: list[Trade]) -> bool:
     return len(a) == len(b) and all(
-        (x.entry_index, x.direction, x.exit_reason) == (y.entry_index, y.direction, y.exit_reason)
+        (x.entry_index, x.direction, x.exit_reason, x.symbol)
+        == (y.entry_index, y.direction, y.exit_reason, y.symbol)
         and _close(x.entry_price, y.entry_price)
         and _close(x.exit_price, y.exit_price)
         for x, y in zip(a, b, strict=True)
@@ -275,14 +311,20 @@ def _truth(value: object) -> str:
     return "true" if bool(value) else "false"
 
 
-def _orders(fractions: list[float]) -> str:
-    return ", ".join(f"target {fraction:g}" for fraction in fractions) or "none"
+def _orders(orders: list[tuple[str, float]]) -> str:
+    return (
+        ", ".join(
+            f"target {fraction:g}" + (f" on {asset}" if asset else "") for asset, fraction in orders
+        )
+        or "none"
+    )
 
 
 def _trades(trades: list[Trade], start: int) -> str:
     return (
         ", ".join(
-            f"{'long' if t.direction > 0 else 'short'} from bar {start + t.entry_index}"
+            f"{'long' if t.direction > 0 else 'short'}{' ' + t.symbol if t.symbol else ''}"
+            f" from bar {start + t.entry_index}"
             f" ({t.exit_reason})"
             for t in trades
         )

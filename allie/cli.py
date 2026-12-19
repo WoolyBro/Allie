@@ -54,7 +54,7 @@ from allie.lexer.lexer import Lexer
 from allie.optimizer import DEFAULT_PASSES
 from allie.optimizer import optimize as optimize_ir
 from allie.parser.parser import Parser
-from allie.quant.backtest_engine import reset_strategy_registry
+from allie.quant import runtime_calls
 from allie.runtime.errors import AllieRuntimeError
 from allie.runtime.interpreter import run_program
 from allie.semantic.lookahead import check_lookahead
@@ -447,7 +447,7 @@ def _run_capturing(program: Program, backend: str, *, optimize: bool) -> _Outcom
     error captured, so `--verify` compares both. A backend that can't
     run the program at all reports that as its error rather than
     raising, so a crash reads as a disagreement, not as Allie dying."""
-    reset_strategy_registry()
+    runtime_calls.reset()
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):

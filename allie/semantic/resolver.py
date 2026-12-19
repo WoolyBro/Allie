@@ -49,10 +49,12 @@ from allie.ast.nodes import (
     NumberLiteral,
     Program,
     ReturnStmt,
+    SplitStmt,
     Stmt,
     StrategyDecl,
     StringLiteral,
     Unary,
+    WalkForwardStmt,
     WhenClause,
     WhileStmt,
 )
@@ -93,6 +95,9 @@ class Resolver:
         self.inside_strategy = False
         self.inside_when = False
         self.inside_function = False
+        # The price parameter of the strategy whose actions are being
+        # resolved: visible in its conditions, not in its actions.
+        self._strategy_param: str | None = None
 
     def resolve(self, program: Program) -> None:
         for stmt in program.statements:
@@ -137,9 +142,14 @@ class Resolver:
         elif isinstance(stmt, StrategyDecl):
             self._resolve_strategy(stmt)
         elif isinstance(stmt, BacktestStmt):
-            self._resolve_backtest(stmt.strategy_name, stmt.span)
-            for part in (stmt.start, stmt.end, *(option.value for option in stmt.options)):
-                self._resolve_expr(part)
+            self._resolve_backtest_parts(stmt)
+        elif isinstance(stmt, SplitStmt):
+            self._resolve_expr(stmt.source)
+            self._resolve_expr(stmt.at)
+            self.scope.declare(stmt.train)
+            self.scope.declare(stmt.test)
+        elif isinstance(stmt, WalkForwardStmt):
+            self._resolve_walk_forward(stmt)
         elif isinstance(stmt, ExprStmt):
             self._resolve_expr(stmt.expression)
         elif isinstance(stmt, Block):
@@ -208,8 +218,28 @@ class Resolver:
         was_inside_strategy = self.inside_strategy
         self.inside_strategy = True
         for clause in stmt.when_clauses:
-            self._resolve_when_clause(clause)
+            self._resolve_when_clause(clause, stmt.param.name if stmt.param else None)
         self.inside_strategy = was_inside_strategy
+
+    def _resolve_walk_forward(self, stmt: WalkForwardStmt) -> None:
+        self._resolve_expr(stmt.source)
+        self._resolve_expr(stmt.folds)
+        # The body runs once per fold, under the engine's control: a
+        # `break` in it can't leave a loop around the walk-forward.
+        saved_loop_depth = self.loop_depth
+        self.loop_depth = 0
+        self._push_scope()
+        self.scope.declare(stmt.train)
+        self.scope.declare(stmt.test)
+        self._resolve_stmt(stmt.body)
+        self._pop_scope()
+        self.loop_depth = saved_loop_depth
+
+    def _resolve_backtest_parts(self, node: BacktestStmt | Backtest) -> None:
+        self._resolve_backtest(node.strategy_name, node.span)
+        weights = node.portfolio.weights if node.portfolio and node.portfolio.weights else []
+        for part in (node.start, node.end, *weights, *(option.value for option in node.options)):
+            self._resolve_expr(part)
 
     def _resolve_backtest(self, strategy_name: str, span: SourceSpan) -> None:
         if not self.scope.is_declared(strategy_name):
@@ -219,10 +249,17 @@ class Resolver:
                 hint=self._suggest(strategy_name),
             )
 
-    def _resolve_when_clause(self, clause: WhenClause) -> None:
+    def _resolve_when_clause(self, clause: WhenClause, param: str | None = None) -> None:
         if not self.inside_strategy:
             self.diagnostics.error("'when' clause outside a strategy", clause.span)
-        self._resolve_expr(clause.condition)
+        if param is None:
+            self._resolve_expr(clause.condition)
+        else:
+            self._push_scope()
+            self.scope.declare(param)
+            self._resolve_expr(clause.condition)
+            self._pop_scope()
+        was_param, self._strategy_param = self._strategy_param, param
         was_inside_when = self.inside_when
         # Same reasoning as _resolve_function: a `when` action is a
         # per-bar callback the backtest engine invokes, so a loop
@@ -234,6 +271,7 @@ class Resolver:
         self._resolve_stmt(clause.body)
         self.loop_depth = saved_loop_depth
         self.inside_when = was_inside_when
+        self._strategy_param = was_param
 
     # ---- expressions ----
 
@@ -254,7 +292,15 @@ class Resolver:
         if isinstance(expr, (NumberLiteral, StringLiteral, BoolLiteral)):
             return
         if isinstance(expr, Identifier):
-            if not self.scope.is_declared(expr.name):
+            if expr.name == self._strategy_param and not self.scope.is_declared(expr.name):
+                self.diagnostics.error(
+                    f"'{expr.name}' is the strategy's price parameter: its 'when' conditions "
+                    "can use it, its actions can't",
+                    expr.span,
+                    hint="compute what the action needs in a condition; an action runs "
+                    "bar by bar and only decides what to do",
+                )
+            elif not self.scope.is_declared(expr.name):
                 self.diagnostics.error(
                     f"undefined name '{expr.name}'", expr.span, hint=self._suggest(expr.name)
                 )
@@ -291,9 +337,7 @@ class Resolver:
             self._resolve_expr(expr.index)
             return
         if isinstance(expr, Backtest):
-            self._resolve_backtest(expr.strategy_name, expr.span)
-            for part in (expr.start, expr.end, *(option.value for option in expr.options)):
-                self._resolve_expr(part)
+            self._resolve_backtest_parts(expr)
             return
         if isinstance(expr, ArrayLiteral):
             for element in expr.elements:

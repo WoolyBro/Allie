@@ -83,10 +83,12 @@ from allie.ast.nodes import (
     NumberLiteral,
     Program,
     ReturnStmt,
+    SplitStmt,
     Stmt,
     StrategyDecl,
     StringLiteral,
     Unary,
+    WalkForwardStmt,
     WhenClause,
     WhileStmt,
     Widen,
@@ -113,14 +115,18 @@ from allie.ir.instructions import (
     UnaryOp,
 )
 from allie.ir.instructions import TO_FLOAT as TO_FLOAT
+from allie.quant import runtime_calls as rt
+from allie.quant.runtime_calls import EQUAL_WEIGHT
 from allie.stdlib.indexing import index_function_for
 from allie.typechecker.types import (
+    ANY,
     BACKTEST_RESULT,
     BOOL,
     FLOAT,
     INT,
     PRICE_SERIES,
     STRING,
+    TEST_SET,
     VOID,
     SeriesType,
     Type,
@@ -184,6 +190,8 @@ class IRLowering:
         # Source position of the expression or statement being lowered,
         # stamped on the instructions that can fail (see IRInstr.span).
         self._span: SourceSpan | None = None
+        # The strategies declared so far, by name (kept on the root).
+        self._strategies: dict[str, StrategyDecl] = {}
 
     def lower_program(self, program: Program) -> IRProgram:
         for stmt in program.statements:
@@ -321,6 +329,10 @@ class IRLowering:
             # The statement form prints the results table.
             result = self._lower_backtest(stmt)
             self._emit(Call(dest=None, fn_name="print", args=[result]))
+        elif isinstance(stmt, SplitStmt):
+            self._lower_split(stmt)
+        elif isinstance(stmt, WalkForwardStmt):
+            self._lower_walk_forward(stmt)
         else:
             raise LoweringError(f"unhandled statement node: {type(stmt).__name__}")
 
@@ -426,12 +438,63 @@ class IRLowering:
         on every backend: reassigning `fast` afterwards doesn't change
         a strategy already declared.
         """
+        self._root()._strategies[stmt.name] = stmt
+        if stmt.param is not None:
+            # Its conditions are functions of its parameter, computed at
+            # each backtest (_lower_param_signals); here, only the bodies
+            # and those functions are lowered.
+            for index, clause in enumerate(stmt.when_clauses):
+                self._lower_when_body(stmt.name, index, clause)
+                self._lower_condition_function(stmt, index, clause)
+            return
         name_reg = self._const(stmt.name)
         self._emit(Call(dest=None, fn_name=STRATEGY_DECLARE_FN, args=[name_reg]))
         for index, clause in enumerate(stmt.when_clauses):
             self._lower_when_clause(stmt.name, index, clause)
 
+    def _root(self) -> IRLowering:
+        root = self
+        while root._parent is not None:
+            root = root._parent
+        return root
+
+    def _lower_condition_function(self, stmt: StrategyDecl, index: int, clause: WhenClause) -> None:
+        """`__when_cond_<S>_<i>(p)`: one clause's condition, as a function
+        of the strategy's price parameter."""
+        assert stmt.param is not None
+        sub_lowering = IRLowering(
+            functions=self.functions,
+            registers=RegisterAllocator(),
+            function_info=self.function_info,
+            parent=self,
+        )
+        sub_lowering._declare_var(stmt.param.name)
+        outer, sub_lowering._span = sub_lowering._span, clause.condition.span
+        value = sub_lowering._lower_expr(clause.condition)
+        sub_lowering._emit(Return(value=value))
+        sub_lowering._span = outer
+        name = _condition_function(stmt.name, index)
+        self.functions[name] = (
+            IRProgram(instructions=sub_lowering.instructions, is_function=True),
+            [stmt.param.name],
+        )
+        self.function_info[name] = FunctionInfo(
+            param_types=[PRICE_SERIES],
+            return_type=clause.condition.inferred_type or SeriesType(BOOL),
+            register_types=sub_lowering.register_types,
+        )
+
     def _lower_when_clause(self, strategy_name: str, index: int, clause: WhenClause) -> None:
+        body_fn = self._lower_when_body(strategy_name, index, clause)
+
+        # The condition is evaluated here, at the declaration, into one
+        # Series<Bool>; strategy and body names travel packed in one spec
+        # constant to fit the LLVM bridge's fixed arity.
+        spec_reg = self._const(f"{strategy_name}|{body_fn}")
+        condition = self._lower_expr(clause.condition)
+        self._emit(Call(dest=None, fn_name=STRATEGY_CLAUSE_FN, args=[spec_reg, condition]))
+
+    def _lower_when_body(self, strategy_name: str, index: int, clause: WhenClause) -> str:
         body_fn = f"__when_body_{strategy_name}_{index}"
 
         sub_lowering = IRLowering(
@@ -450,16 +513,129 @@ class IRLowering:
             return_type=VOID,
             register_types=sub_lowering.register_types,
         )
+        return body_fn
 
-        # The condition is evaluated here, at the declaration, into one
-        # Series<Bool>; strategy and body names travel packed in one spec
-        # constant to fit the LLVM bridge's fixed arity.
-        spec_reg = self._const(f"{strategy_name}|{body_fn}")
-        condition = self._lower_expr(clause.condition)
-        self._emit(Call(dest=None, fn_name=STRATEGY_CLAUSE_FN, args=[spec_reg, condition]))
+    def _call(self, fn_name: str, args: list[str], result_type: Type | None = None) -> str:
+        """Emits a call; returns its result register (typed if `result_type`)."""
+        if result_type is None:
+            self._emit(Call(dest=None, fn_name=fn_name, args=args))
+            return ""
+        dest = self.registers.new_reg()
+        self._emit(Call(dest=dest, fn_name=fn_name, args=args))
+        self.register_types[dest] = result_type
+        return dest
+
+    def _load(self, name: str, type_: Type) -> str:
+        reg = self.registers.new_reg()
+        self._emit(LoadVar(dest=reg, name=self._resolve_var(name)))
+        self.register_types[reg] = type_
+        return reg
+
+    def _lower_param_signals(self, strategy: StrategyDecl, prices: str) -> list[str]:
+        """Calls each condition function on `prices`; their registers."""
+        return [
+            self._call(
+                _condition_function(strategy.name, index),
+                [prices],
+                clause.condition.inferred_type or SeriesType(BOOL),
+            )
+            for index, clause in enumerate(strategy.when_clauses)
+        ]
+
+    def _lower_options(self, stmt: BacktestStmt | Backtest) -> None:
+        # One call per `with` option, each setting it for the run that
+        # follows -- a single call carrying them all wouldn't fit the
+        # LLVM bridge's fixed arity.
+        for option in stmt.options:
+            name_reg = self._const(option.name)
+            value_reg = self._lower_expr(option.value)
+            self._emit(Call(dest=None, fn_name=BACKTEST_OPTION_FN, args=[name_reg, value_reg]))
 
     def _lower_backtest(self, stmt: BacktestStmt | Backtest) -> str:
-        """Runs the backtest; returns the register holding its result."""
+        """Runs the backtest; returns the register holding its result.
+
+        A strategy with a price parameter has its conditions computed
+        here, for the series it runs on. User expressions are evaluated
+        in the order every backend uses: conditions, weights, bounds,
+        options."""
+        strategy = self._root()._strategies.get(stmt.strategy_name)
+        if stmt.portfolio is not None:
+            return self._lower_portfolio(stmt, strategy)
+        if strategy is not None and strategy.param is not None:
+            return self._lower_param_backtest(stmt, strategy)
+        return self._lower_plain_backtest(stmt)
+
+    def _lower_param_backtest(self, stmt: BacktestStmt | Backtest, strategy: StrategyDecl) -> str:
+        target = self._load(stmt.symbol, ANY)  # a PriceSeries, or a test set
+        prices = self._call(rt.PRICES_OF, [target], PRICE_SERIES)
+        signals = self._lower_param_signals(strategy, prices)
+        start_reg = self._lower_expr(stmt.start)
+        end_reg = self._lower_expr(stmt.end)
+        self._emit(Call(dest=None, fn_name=STRATEGY_DECLARE_FN, args=[self._const(strategy.name)]))
+        for index, signal in enumerate(signals):
+            spec = self._const(f"{strategy.name}|__when_body_{strategy.name}_{index}")
+            self._emit(Call(dest=None, fn_name=STRATEGY_CLAUSE_FN, args=[spec, signal]))
+        self._lower_options(stmt)
+        spec_reg = self._const(f"{stmt.strategy_name}|{stmt.symbol}")
+        return self._call(BACKTEST_RUN_FN, [spec_reg, target, start_reg, end_reg], BACKTEST_RESULT)
+
+    def _lower_portfolio(self, stmt: BacktestStmt | Backtest, strategy: StrategyDecl | None) -> str:
+        portfolio = stmt.portfolio
+        assert portfolio is not None
+        if strategy is None or strategy.param is None:
+            raise LoweringError(
+                f"a portfolio backtest needs a strategy with a price parameter; "
+                f"'{stmt.strategy_name}' has none"
+            )
+        members = []
+        for symbol in portfolio.symbols:
+            prices = self._load(symbol, PRICE_SERIES)
+            members.append((symbol, prices, self._lower_param_signals(strategy, prices)))
+        weights = [self._lower_expr(weight) for weight in portfolio.weights or []]
+        start_reg = self._lower_expr(stmt.start)
+        end_reg = self._lower_expr(stmt.end)
+        self._lower_options(stmt)
+        for index, (symbol, prices, signals) in enumerate(members):
+            weight = weights[index] if weights else self._const(EQUAL_WEIGHT)
+            self._call(rt.PORTFOLIO_ASSET, [self._const(symbol), prices, weight])
+            for number, signal in enumerate(signals):
+                spec = self._const(f"{strategy.name}|{symbol}|__when_body_{strategy.name}_{number}")
+                self._call(rt.PORTFOLIO_CLAUSE, [spec, signal])
+        spec_reg = self._const(f"{stmt.strategy_name}|{portfolio.rebalance}")
+        return self._call(rt.PORTFOLIO_RUN, [spec_reg, start_reg, end_reg], BACKTEST_RESULT)
+
+    def _lower_split(self, stmt: SplitStmt) -> None:
+        source = self._lower_expr(stmt.source)
+        at = self._lower_expr(stmt.at)
+        train = self._call(rt.SPLIT_TRAIN, [source, at], PRICE_SERIES)
+        test = self._call(rt.SPLIT_TEST, [source, at, self._const(stmt.test)], TEST_SET)
+        self._emit(StoreVar(name=self._declare_var(stmt.train), src=train))
+        self._emit(StoreVar(name=self._declare_var(stmt.test), src=test))
+
+    def _lower_walk_forward(self, stmt: WalkForwardStmt) -> None:
+        """A loop over the folds: `while __walk_forward_next(walk)`, with
+        that fold's `train` and `test` in the body's own scope."""
+        source = self._lower_expr(stmt.source)
+        folds = self._lower_expr(stmt.folds)
+        walk = self._call(rt.WALK_FORWARD_BEGIN, [source, folds, self._const(stmt.test)], ANY)
+        loop_label = self.registers.new_label("walk_forward_fold")
+        end_label = self.registers.new_label("walk_forward_end")
+        self._emit(Label(name=loop_label))
+        more = self._call(rt.WALK_FORWARD_NEXT, [walk], BOOL)
+        self._emit(JumpIfFalse(cond=more, label=end_label))
+        self._push_scope()
+        train = self._call(rt.WALK_FORWARD_TRAIN, [walk], PRICE_SERIES)
+        test = self._call(rt.WALK_FORWARD_TEST, [walk], TEST_SET)
+        self._emit(StoreVar(name=self._declare_var(stmt.train), src=train))
+        self._emit(StoreVar(name=self._declare_var(stmt.test), src=test))
+        for inner in stmt.body.statements:
+            self._lower_stmt(inner)
+        self._pop_scope()
+        self._emit(Jump(label=loop_label))
+        self._emit(Label(name=end_label))
+        self._call(rt.WALK_FORWARD_END, [walk])
+
+    def _lower_plain_backtest(self, stmt: BacktestStmt | Backtest) -> str:
         # `on SYM` names an ordinary variable holding a PriceSeries, so
         # it's loaded as a value rather than passed as a name -- the
         # LLVM bridge has no way to look a variable up by name.
@@ -469,13 +645,7 @@ class IRLowering:
         self.register_types[prices_reg] = PRICE_SERIES
         start_reg = self._lower_expr(stmt.start)
         end_reg = self._lower_expr(stmt.end)
-        # One call per `with` option, each setting it for the run below --
-        # a single call carrying them all wouldn't fit the LLVM bridge's
-        # fixed arity.
-        for option in stmt.options:
-            name_reg = self._const(option.name)
-            value_reg = self._lower_expr(option.value)
-            self._emit(Call(dest=None, fn_name=BACKTEST_OPTION_FN, args=[name_reg, value_reg]))
+        self._lower_options(stmt)
         result = self.registers.new_reg()
         self.register_types[result] = BACKTEST_RESULT
         self._emit(
@@ -624,6 +794,10 @@ class IRLowering:
         dest = self.registers.new_reg()
         self._emit(Call(dest=dest, fn_name=expr.callee.name, args=arg_regs))
         return dest
+
+
+def _condition_function(strategy: str, index: int) -> str:
+    return f"__when_cond_{strategy}_{index}"
 
 
 def lower_program(

@@ -76,10 +76,12 @@ from allie.ast.nodes import (
     NumberLiteral,
     Program,
     ReturnStmt,
+    SplitStmt,
     Stmt,
     StrategyDecl,
     StringLiteral,
     Unary,
+    WalkForwardStmt,
     WhileStmt,
     Widen,
 )
@@ -90,6 +92,9 @@ from allie.quant.backtest_engine import (
     config_from_options,
     run_backtest,
 )
+from allie.quant.portfolio import PortfolioAsset, run_portfolio_backtest
+from allie.quant.runtime_calls import EQUAL_WEIGHT
+from allie.quant.splits import TestSetValue, WalkForward, open_target, split_test, split_train
 from allie.runtime import elementwise
 from allie.runtime.elementwise import as_signal
 from allie.runtime.environment import Environment
@@ -177,7 +182,9 @@ class _Compiler:
         hoisted = [s for s in statements if isinstance(s, FuncDecl)]
         rest = [s for s in statements if not isinstance(s, FuncDecl)]
         body = [self.stmt(s) for s in hoisted + rest]
-        declares = any(isinstance(s, (LetStmt, FuncDecl, StrategyDecl)) for s in statements)
+        declares = any(
+            isinstance(s, (LetStmt, FuncDecl, StrategyDecl, SplitStmt)) for s in statements
+        )
 
         if scoped and declares:
 
@@ -317,6 +324,21 @@ class _Compiler:
         conditions = [self.expr(clause.condition) for clause in node.when_clauses]
         actions = [self.stmt(clause.body) for clause in node.when_clauses]
 
+        if node.param is not None:
+            param = node.param.name
+
+            def declare(env: Environment) -> None:
+                # Its conditions are computed at each backtest (_signals).
+                env.vars[name] = StrategyValue(
+                    name=name,
+                    clauses=[(None, action) for action in actions],
+                    defining_env=env,
+                    param=param,
+                    conditions=tuple(conditions),
+                )
+
+            return declare
+
         def run(env: Environment) -> None:
             # Each condition is evaluated here, at the declaration -- the
             # same point the IR and LLVM backends evaluate it.
@@ -325,6 +347,47 @@ class _Compiler:
                 for condition, action in zip(conditions, actions, strict=True)
             ]
             env.vars[name] = StrategyValue(name=name, clauses=clauses, defining_env=env)
+
+        return run
+
+    def _split(self, node: SplitStmt) -> StmtCode:
+        """`split SRC at X into train, test` -- the bars before the split
+        point, and the rest sealed (allie/quant/splits.py)."""
+        source, at = self.expr(node.source), self.expr(node.at)
+        train, test, span = node.train, node.test, node.span
+
+        def run(env: Environment) -> None:
+            try:
+                prices = _price_series("split", source(env))
+                point = at(env)
+                env.vars[train] = split_train(prices, cast(float, point))
+                env.vars[test] = cast(Value, split_test(prices, cast(float, point), test))
+            except AllieRuntimeError as error:
+                _locate(error, span)
+                raise
+
+        return run
+
+    def _walk_forward(self, node: WalkForwardStmt) -> StmtCode:
+        """The body once per fold, each in its own scope with that fold's
+        `train` and `test`; then the report."""
+        source, folds = self.expr(node.source), self.expr(node.folds)
+        body = self.statements(node.body.statements, scoped=False)
+        train, test, span = node.train, node.test, node.span
+
+        def run(env: Environment) -> None:
+            try:
+                prices = _price_series("walk_forward", source(env))
+                walk = WalkForward(prices, cast(int, folds(env)), test)
+            except AllieRuntimeError as error:
+                _locate(error, span)
+                raise
+            while walk.advance():
+                inner = Environment(env)
+                inner.vars[train] = walk.train()
+                inner.vars[test] = cast(Value, walk.test())
+                body(inner)  # no break, continue or return can reach here
+            print(walk.report())
 
         return run
 
@@ -350,6 +413,8 @@ class _Compiler:
         ImportStmt: _import,
         StrategyDecl: _strategy,
         BacktestStmt: _backtest_stmt,
+        SplitStmt: _split,
+        WalkForwardStmt: _walk_forward,
     }
 
     # ---- expressions ----
@@ -612,43 +677,74 @@ class _Compiler:
     def _backtest(self, node: BacktestStmt | Backtest) -> ExprCode:
         """`backtest S on SYM from N to M` -- hands the strategy's signals
         to the one engine entry point every backend calls
-        (allie.quant.backtest_engine.run_backtest)."""
+        (allie.quant.backtest_engine.run_backtest, or for a portfolio
+        allie.quant.portfolio.run_portfolio_backtest).
+
+        User expressions are evaluated in the order every backend uses:
+        the strategy's conditions (asset by asset), the weights, the
+        bounds, then the options."""
         strategy_name, symbol, span = node.strategy_name, node.symbol, node.span
         start_code, end_code = self.expr(node.start), self.expr(node.end)
         options = [(option.name, self.expr(option.value)) for option in node.options]
+        portfolio = node.portfolio
+        weights = [self.expr(weight) for weight in portfolio.weights or []] if portfolio else []
+
+        def settings(env: Environment) -> tuple[int, int, Any]:
+            start, end = start_code(env), end_code(env)
+            config = config_from_options({name: code(env) for name, code in options})
+            return cast(int, start), cast(int, end), config
+
+        def single(env: Environment, strategy: StrategyValue) -> Value:
+            # `on SYM` names an ordinary variable: a PriceSeries, or a test set.
+            target = env.get(symbol)
+            series = target.prices if isinstance(target, TestSetValue) else target
+            prices = _price_series("backtest", series, symbol)
+            clauses = _signals(strategy, prices)
+            start, end, config = settings(env)
+            prices, start, end, finish = open_target(target, start, end)  # type: ignore[assignment]
+            result = run_backtest(
+                strategy_name=strategy_name,
+                symbol=symbol,
+                prices=prices,
+                clauses=clauses,
+                start=start,
+                end=end,
+                config=config,
+            )
+            if finish is not None:
+                finish(result)
+            return cast(Value, result)
+
+        def basket(env: Environment, strategy: StrategyValue) -> Value:
+            assert portfolio is not None
+            members = []
+            for name in portfolio.symbols:
+                prices = _price_series("backtest", env.get(name), name)
+                members.append((name, prices, _signals(strategy, prices)))
+            chosen = [float(cast(float, weight(env))) for weight in weights]
+            start, end, config = settings(env)
+            assets = [
+                PortfolioAsset(
+                    symbol=name,
+                    prices=prices,
+                    weight=chosen[i] if chosen else EQUAL_WEIGHT,
+                    clauses=clauses,
+                )
+                for i, (name, prices, clauses) in enumerate(members)
+            ]
+            return cast(
+                Value,
+                run_portfolio_backtest(
+                    strategy_name, assets, portfolio.rebalance, start, end, config=config
+                ),
+            )
 
         def backtest(env: Environment) -> Value:
             try:
                 strategy = env.get(strategy_name)
                 if not isinstance(strategy, StrategyValue):
                     raise AllieValueError(f"'{strategy_name}' is not a strategy")
-                # `on SYM` names an ordinary variable holding a PriceSeries.
-                prices = env.get(symbol)
-                if not isinstance(prices, PriceSeriesValue):
-                    raise AllieValueError(
-                        f"backtest: '{symbol}' must be a PriceSeries (from load(...)), "
-                        f"got {type(prices).__name__}"
-                    )
-                clauses = [
-                    WhenSignal(signal=signal, action=_when_action(action, strategy.defining_env))
-                    for signal, action in strategy.clauses
-                ]
-                # The bounds, then the options, in source order -- the order
-                # the compiled backends evaluate them in.
-                start, end = start_code(env), end_code(env)
-                config = config_from_options({name: code(env) for name, code in options})
-                return cast(
-                    Value,
-                    run_backtest(
-                        strategy_name=strategy_name,
-                        symbol=symbol,
-                        prices=prices,
-                        clauses=clauses,
-                        start=cast(int, start),
-                        end=cast(int, end),
-                        config=config,
-                    ),
-                )
+                return basket(env, strategy) if portfolio else single(env, strategy)
             except AllieRuntimeError as error:
                 _locate(error, span)
                 raise
@@ -671,6 +767,36 @@ class _Compiler:
         ArrayLiteral: _array,
         Backtest: _backtest,
     }
+
+
+def _price_series(keyword: str, value: object, name: str | None = None) -> PriceSeriesValue:
+    if not isinstance(value, PriceSeriesValue):
+        what = f"'{name}'" if name else "its source"
+        raise AllieValueError(
+            f"{keyword}: {what} must be a PriceSeries (from load(...)), got {type(value).__name__}"
+        )
+    return value
+
+
+def _signals(strategy: StrategyValue, prices: PriceSeriesValue) -> list[WhenSignal]:
+    """The strategy's clauses for a backtest on `prices`: their signals,
+    computed now for a strategy with a price parameter, and their actions,
+    which run in the scope the strategy was declared in."""
+    if strategy.param is None:
+        pairs = strategy.clauses
+    else:
+        scope = Environment(strategy.defining_env)
+        scope.vars[strategy.param] = prices
+        pairs = [
+            (as_signal(condition(scope)), action)
+            for condition, (_, action) in zip(strategy.conditions, strategy.clauses, strict=True)
+        ]
+    return [
+        WhenSignal(
+            signal=cast(BoolSeriesValue, signal), action=_when_action(action, strategy.defining_env)
+        )
+        for signal, action in pairs
+    ]
 
 
 def _when_action(action: StmtCode, env: Environment) -> Callable[[], None]:

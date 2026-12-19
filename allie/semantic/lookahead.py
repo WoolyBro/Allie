@@ -82,6 +82,25 @@ provably point-in-time:
 Each error points at the sub-expression that brings the future in and
 follows with notes tracing it back to the source.
 
+## Strategies with a price parameter, and the test set
+
+`strategy S(p: PriceSeries)` computes its conditions at each backtest,
+so they are analyzed there, with `p` bound to the series it runs on --
+once per asset of a portfolio.
+
+`split AAPL at 0.7 into train, test` makes one exception exact. A
+statistic of the whole training part -- `mean(train.close)`, the Sharpe
+of a backtest on `train`, a window chosen by comparing those -- covers
+every training bar, so it is the future *for the training bars*, and a
+decision on them that uses it is still rejected. But every training bar
+comes before every test bar: for a decision on the test bars, the same
+statistic is the past. So each source records the data it was computed
+from (`Source.within`, followed through every value as `_Binding.origin`),
+and a backtest on the test set ignores sources computed from its own
+split's training part only. That is what lets the standard workflow --
+sweep on `train`, pick the winner, evaluate it once on `test` -- compile,
+while trading the winner on `train` doesn't.
+
 ## Why the sinks are only decisions
 
 Look-ahead bias is not "touching future data" -- it is "making a
@@ -142,15 +161,18 @@ from allie.ast.nodes import (
     NumberLiteral,
     Program,
     ReturnStmt,
+    SplitStmt,
     Stmt,
     StrategyDecl,
     StringLiteral,
     Unary,
+    WalkForwardStmt,
     WhenClause,
     WhileStmt,
     Widen,
 )
 from allie.errors import DiagnosticBag, SourceSpan
+from allie.semantic.snooping import SnoopingCheck
 from allie.typechecker.types import BACKTEST_RESULT, PRICE_SERIES, MatrixType, SeriesType
 
 # Functions that can move data *backwards* in time -- i.e. place a later
@@ -287,10 +309,19 @@ class Source:
     hint: str
     span: SourceSpan
     certain: bool = True  # False: the future *may* enter here; the pass can't tell
+    # The split whose training part is all this was computed from, if so:
+    # it is the past for that split's test bars (see the module docstring).
+    within: str | None = None
 
 
 Taint = frozenset[Source]
 _CLEAN: Taint = frozenset()
+
+# What a value's data comes from: "train:<split>" or "test:<split>" for the
+# two parts of a split, "*" for anything else. Empty: no data at all.
+Origin = frozenset[str]
+_NO_DATA: Origin = frozenset()
+_ANY_DATA: Origin = frozenset({"*"})
 
 _SHIFT_REASON = (
     "is derived from a backwards time shift "
@@ -343,6 +374,7 @@ class _Binding:
     span: SourceSpan | None = None  # where it was last given future data
     derived_from: tuple[str, ...] = ()  # the tainted variables that data came through
     chosen: bool = False  # the value is clean; the condition that picked it isn't
+    origin: Origin = _ANY_DATA  # what its data was computed from
 
 
 def _join(a: _Binding, b: _Binding) -> _Binding:
@@ -354,6 +386,7 @@ def _join(a: _Binding, b: _Binding) -> _Binding:
         span=a.span if a.taint else b.span,
         derived_from=tuple(dict.fromkeys(a.derived_from + b.derived_from)),
         chosen=(a.chosen or not a.taint) and (b.chosen or not b.taint),
+        origin=a.origin | b.origin,
     )
 
 
@@ -412,10 +445,16 @@ class LookaheadAnalysis:
         # Per `when` action being analyzed at a backtest: the scope depth
         # at the action, and the variables outside it the action assigns.
         self._action_writes: list[tuple[int, set[str]]] = []
+        self._snooping = SnoopingCheck()
+        # The split whose test bars the decisions being analyzed are made on.
+        self._evaluating: str | None = None
 
     # ---- entry point ----
 
     def analyze(self, program: Program) -> None:
+        # Peeking at a test set is checked here too, so everything that
+        # runs this analysis -- the CLI, the REPL, the playground -- runs it.
+        self._snooping.check(program, self.diagnostics)
         self._reported = set()
         self._taints, self._sources, self._returned = {}, {}, {}
         for decl in _function_declarations(program.statements):
@@ -489,14 +528,20 @@ class LookaheadAnalysis:
         assignment happens -- `if mean(c) > 150.0 { s = fast; } else { s
         = slow; }` picks `s` with the future."""
         taint = self._expr(expr) | self._pc()
+        origin = self._origin(expr)
         if not taint:
-            return _Binding(nonneg=self._nonneg(expr))
+            return _Binding(nonneg=self._nonneg(expr), origin=origin)
         own = self._taints.get(id(expr), _CLEAN)
         names = self._tainted_names(expr)
         for condition, _ in self._guards:
             names += self._tainted_names(condition)
         return _Binding(
-            taint, self._nonneg(expr), span, tuple(dict.fromkeys(names)), chosen=not own
+            taint,
+            self._nonneg(expr),
+            span,
+            tuple(dict.fromkeys(names)),
+            chosen=not own,
+            origin=origin,
         )
 
     # ---- control dependence ----
@@ -576,13 +621,40 @@ class LookaheadAnalysis:
         elif isinstance(stmt, StrategyDecl):
             self._strategies[stmt.name] = stmt
             for clause in stmt.when_clauses:
-                self._when(stmt.name, clause)
+                if stmt.param is None:
+                    self._when(stmt.name, clause)
+                else:
+                    # Its conditions are analyzed where they're computed:
+                    # at each backtest, on the series it runs on.
+                    self._action_body(stmt.name, clause)
         elif isinstance(stmt, BacktestStmt):
             self._backtest(stmt)
+        elif isinstance(stmt, SplitStmt):
+            self._expr(stmt.source)
+            self._expr(stmt.at)
+            split = _split_id(stmt.span)
+            self._bind(stmt.train, _Binding(origin=frozenset({f"train:{split}"})))
+            self._bind(stmt.test, _Binding(origin=frozenset({f"test:{split}"})))
+        elif isinstance(stmt, WalkForwardStmt):
+            self._walk_forward(stmt)
         elif isinstance(stmt, (FuncDecl, ImportStmt)):
             pass  # a function is analyzed where it's called
         else:
             raise TypeError(f"look-ahead analysis: unhandled statement {type(stmt).__name__}")
+
+    def _walk_forward(self, stmt: WalkForwardStmt) -> None:
+        """Its body is a loop over the folds; each fold's `train` is all
+        before its `test`, as for one split."""
+        self._expr(stmt.source)
+        self._expr(stmt.folds)
+        split = _split_id(stmt.span)
+        self._push()
+        try:
+            self._bind(stmt.train, _Binding(origin=frozenset({f"train:{split}"})))
+            self._bind(stmt.test, _Binding(origin=frozenset({f"test:{split}"})))
+            self._loop(BoolLiteral(span=stmt.span, value=True), stmt.body, None)
+        finally:
+            self._pop()
 
     def _loop(self, condition: Expr, body: Stmt, increment: Expr | None) -> None:
         """To a fixpoint first -- quietly, since findings from a state that
@@ -652,17 +724,54 @@ class LookaheadAnalysis:
     def _backtest(self, node: BacktestStmt | Backtest) -> None:
         self._expr(node.start)
         self._expr(node.end)
-        for option in node.options:
-            self._sink(option.value, f"backtest option '{option.name}'")
-        for condition, _ in self._guards:
-            self._report(
-                condition,
-                f"this condition, which decides whether strategy '{node.strategy_name}' "
-                "is backtested,",
-            )
-        strategy = self._strategies.get(node.strategy_name)
-        if strategy is not None:
-            self._run_actions(strategy, node)
+        weights = node.portfolio.weights if node.portfolio is not None else None
+        for weight in weights or []:
+            self._sink(weight, "this portfolio weight")
+        symbols = node.portfolio.symbols if node.portfolio is not None else [node.symbol]
+        targets = [self._lookup(symbol) or _Binding() for symbol in symbols]
+        outer = self._evaluating
+        # On a test set, a statistic of its own training part is the past.
+        self._evaluating = next(
+            (split for target in targets for split in _splits(target.origin, "test:")), None
+        )
+        try:
+            for option in node.options:
+                self._sink(option.value, f"backtest option '{option.name}'")
+            for condition, _ in self._guards:
+                self._report(
+                    condition,
+                    f"this condition, which decides whether strategy '{node.strategy_name}' "
+                    "is backtested,",
+                )
+            strategy = self._strategies.get(node.strategy_name)
+            if strategy is not None:
+                if strategy.param is not None:
+                    for symbol, target in zip(symbols, targets, strict=True):
+                        self._conditions(strategy, strategy.param.name, symbol, target, node)
+                self._run_actions(strategy, node)
+        finally:
+            self._evaluating = outer
+
+    def _conditions(
+        self,
+        strategy: StrategyDecl,
+        param: str,
+        symbol: str,
+        target: _Binding,
+        node: BacktestStmt | Backtest,
+    ) -> None:
+        """A parameterized strategy's conditions, computed for one series."""
+        self._push()
+        try:
+            self._bind(param, target)
+            for clause in strategy.when_clauses:
+                self._sink(
+                    clause.condition,
+                    f"this 'when' condition in strategy '{strategy.name}', in the backtest "
+                    f"on '{symbol}' at line {node.span.line},",
+                )
+        finally:
+            self._pop()
 
     def _run_actions(self, strategy: StrategyDecl, node: BacktestStmt | Backtest) -> None:
         """A backtest runs the strategy's actions bar by bar, with the
@@ -710,10 +819,17 @@ class LookaheadAnalysis:
     def _sink(self, expr: Expr, what: str) -> Taint:
         """Analyzes `expr`, a decision, and reports it if it may see the
         future. Returns its taint."""
-        taint = self._expr(expr)
+        taint = self._live(self._expr(expr))
         if taint:
             self._report(expr, what)
         return taint
+
+    def _live(self, taint: Taint) -> Taint:
+        """`taint` without the sources that are the past for the bars the
+        decision is made on: statistics of the training part, on a test set."""
+        if self._evaluating is None:
+            return taint
+        return frozenset(source for source in taint if source.within != self._evaluating)
 
     def _report(self, expr: Expr, what: str) -> None:
         """Reports an analyzed, tainted expression: one error per culprit."""
@@ -732,10 +848,12 @@ class LookaheadAnalysis:
         tainted variable, a source, or a call whose result is tainted
         though its arguments aren't. Operators and calls that only pass a
         taint along are looked through."""
-        taint = self._taints.get(id(node), _CLEAN)
+        taint = self._live(self._taints.get(id(node), _CLEAN))
         if not taint:
             return []
         own = self._sources.get(id(node))
+        if own is not None and own not in taint:
+            own = None
         if own is not None and own.certain:
             return [(node, own)]
         if isinstance(node, Identifier):
@@ -830,6 +948,7 @@ class LookaheadAnalysis:
                         f"the future enters here: .{node.name} summarizes the whole backtest",
                         _RESULT_HINT,
                         node.span,
+                        within=_within(self._origin(node.obj)),
                     ),
                 )
             return taint
@@ -847,6 +966,7 @@ class LookaheadAnalysis:
                         "the future enters here: one fixed bar of a series",
                         _INDEX_HINT,
                         node.span,
+                        within=_within(self._origin(node)),
                     ),
                 )
             return taint
@@ -867,6 +987,7 @@ class LookaheadAnalysis:
                         _HAND_BUILT_HINT,
                         node.span,
                         certain=False,
+                        within=_within(self._origin(node)),
                     ),
                 )
             return taint
@@ -902,6 +1023,7 @@ class LookaheadAnalysis:
                     "the future enters here: len(...) counts every bar, later ones included",
                     _LENGTH_HINT,
                     node.span,
+                    within=_within(self._origin(node)),
                 ),
             )
         elif _reads_whole_history(node):
@@ -913,6 +1035,7 @@ class LookaheadAnalysis:
                     "later ones included",
                     _WHOLE_HINT,
                     node.span,
+                    within=_within(self._origin(node)),
                 ),
             )
         return taint
@@ -929,13 +1052,14 @@ class LookaheadAnalysis:
         if len(self._active) >= _MAX_CALL_DEPTH:
             return _union(arguments)
         nonneg = [self._nonneg(argument) for argument in node.arguments]
+        origins = [self._origin(argument) for argument in node.arguments]
         self._active[name] = _CLEAN
         try:
             result: Taint = _CLEAN
             where: SourceSpan | None = None
             for _ in range(_MAX_ITERATIONS):
                 self._recursed.discard(name)
-                result, where = self._function_body(decl, arguments, nonneg)
+                result, where = self._function_body(decl, arguments, nonneg, origins)
                 if name not in self._recursed or result == self._active[name]:
                     break
                 self._active[name] = result
@@ -946,12 +1070,17 @@ class LookaheadAnalysis:
             del self._active[name]
 
     def _function_body(
-        self, decl: FuncDecl, arguments: list[Taint], nonneg: list[bool]
+        self, decl: FuncDecl, arguments: list[Taint], nonneg: list[bool], origins: list[Origin]
     ) -> tuple[Taint, SourceSpan | None]:
         """The function's result taint, and a return that carried it."""
         self._push()
-        for param, taint, is_nonneg in zip(decl.params, arguments, nonneg, strict=False):
-            self._bind(param.name, _Binding(taint, is_nonneg, param.span if taint else None))
+        for param, taint, is_nonneg, origin in zip(
+            decl.params, arguments, nonneg, origins, strict=False
+        ):
+            self._bind(
+                param.name,
+                _Binding(taint, is_nonneg, param.span if taint else None, origin=origin),
+            )
         self._returns.append([])
         try:
             with self._frame():
@@ -962,6 +1091,53 @@ class LookaheadAnalysis:
             self._pop()
         where = next((span for taint, span in returned if taint), None)
         return _union(taint for taint, _ in returned), where
+
+    # ---- what a value is computed from ----
+
+    def _origin(self, node: Expr) -> Origin:
+        """The data `node`'s value is computed from (see Origin). Only
+        ever too wide: a value it can't follow counts as "anything"."""
+        if isinstance(node, (NumberLiteral, StringLiteral, BoolLiteral)):
+            return _NO_DATA
+        if isinstance(node, Identifier):
+            binding = self._lookup(node.name)
+            return binding.origin if binding is not None else _ANY_DATA
+        if isinstance(node, Assignment):
+            return self._origin(node.value)
+        if isinstance(node, Call):
+            name = node.callee.name if isinstance(node.callee, Identifier) else None
+            arguments = _union_origins(self._origin(argument) for argument in node.arguments)
+            if name is None or name in self._functions or name == "load":
+                return arguments | _ANY_DATA  # a function can read anything; load reads a file
+            return arguments
+        if isinstance(node, Backtest):
+            return self._backtest_origin(node)
+        return _union_origins(self._origin(child) for child in _children(node))
+
+    def _backtest_origin(self, node: Backtest) -> Origin:
+        """A backtest's results cover the bars it runs on -- and whatever its
+        conditions read besides its parameter."""
+        if node.portfolio is not None:
+            symbols = node.portfolio.symbols
+            parts = [self._origin(weight) for weight in node.portfolio.weights or []]
+        else:
+            symbols = [node.symbol]
+            parts = []
+        targets = [self._lookup(symbol) or _Binding() for symbol in symbols]
+        parts += [target.origin for target in targets]
+        parts += [self._origin(node.start), self._origin(node.end)]
+        parts += [self._origin(option.value) for option in node.options]
+        strategy = self._strategies.get(node.strategy_name)
+        if strategy is None or strategy.param is None:
+            parts.append(_ANY_DATA)  # its conditions are series fixed at the declaration
+        else:
+            self._push()
+            try:
+                self._bind(strategy.param.name, _Binding(origin=_NO_DATA))
+                parts += [self._origin(clause.condition) for clause in strategy.when_clauses]
+            finally:
+                self._pop()
+        return _union_origins(parts)
 
     # ---- the sign analysis ----
 
@@ -1021,6 +1197,31 @@ def _first(taint: Taint) -> Source:
         taint,
         key=lambda s: (not s.certain, s.span.line, s.span.column, s.reason),
     )
+
+
+def _union_origins(origins: Iterable[Origin]) -> Origin:
+    result = _NO_DATA
+    for origin in origins:
+        result |= origin
+    return result
+
+
+def _split_id(span: SourceSpan) -> str:
+    return f"{span.line}:{span.column}"
+
+
+def _splits(origin: Origin, part: str) -> list[str]:
+    """The splits whose `part` ("train:" or "test:") `origin` includes."""
+    return sorted(root.removeprefix(part) for root in origin if root.startswith(part))
+
+
+def _within(origin: Origin) -> str | None:
+    """The split, if `origin` is only that split's training part."""
+    if len(origin) == 1:
+        (root,) = origin
+        if root.startswith("train:"):
+            return root.removeprefix("train:")
+    return None
 
 
 def _is_literal(node: Expr, value: int) -> bool:
@@ -1128,6 +1329,8 @@ def _function_declarations(statements: list[Stmt]) -> Iterator[FuncDecl]:
             yield from _function_declarations([stmt.body])
         elif isinstance(stmt, StrategyDecl):
             yield from _function_declarations([clause.body for clause in stmt.when_clauses])
+        elif isinstance(stmt, WalkForwardStmt):
+            yield from _function_declarations(stmt.body.statements)
 
 
 def _subject(culprit: Expr) -> str:
