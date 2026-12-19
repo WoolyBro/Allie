@@ -20,7 +20,8 @@ read [`how-it-works.md`](how-it-works.md) instead.
      ▼  allie/typechecker/        Type checker   → annotates expr.inferred_type in place
      │                                             static, local inference; reports every error
      ▼  allie/semantic/           Look-ahead     → rejects decisions that could see a later bar
-     │                                             taint + sign analysis; audit.py tests it by experiment
+     │                                             taint + sign analysis; audit.py tests it by experiment;
+     │                                             snooping.py: a sealed test set is used once
      ▼  allie/ir/lowering.py      IR lowering    → flat instruction list, virtual registers
      │                                             `for` desugars to `while` shape HERE
      ▼  allie/optimizer/          Optimizer      → constant fold, DCE, CSE (toggleable)
@@ -198,6 +199,31 @@ generates honest and leaky programs and asserts that every program the
 analysis accepts passes the audit. That turns soundness from a claim
 into a tested property. `allie check --audit` runs the same experiment
 on a user's file.
+
+**Design decision — what a value was computed from.** Since 0.2 each
+binding also records its *origin*: the training part of a `split`, its
+test part, or anything else. A source computed only from one split's
+training part (`mean(train.close)`, the Sharpe of a backtest on `train`)
+is still the future for a decision on the training bars, but the past
+for one on that split's test bars, so a backtest on the test set
+discharges it. This is what makes "sweep on train, evaluate the winner
+on test" compile while "trade the winner on train" doesn't.
+
+## Data snooping (`allie/semantic/snooping.py`)
+
+**Does:** keeps a `split`'s test set sealed: it can be backtested once,
+unconditionally, at the level it was made, by a strategy with a price
+parameter, and used for nothing else; the series that was split is used
+up. Runs inside the look-ahead pass, so the CLI, the REPL and the
+playground all run it, and its errors share that pass's format.
+
+**Design decision — syntactic, not a flow analysis.** Every rule is
+about *where* a name appears (inside a loop? an `if`? a second time?),
+so it is checked exactly, with nothing to approximate. Making it a type
+rule instead was the first version; it gave "TypeError" messages with no
+notes, where this needed the look-ahead style (where it was sealed,
+where the loop starts). The type checker now only says a `TestSet` is a
+`PriceSeries` you may not look at.
 
 **Does not:** flag future data used outside a decision (post-hoc
 analysis is legitimate), see data pre-shifted outside the language, or

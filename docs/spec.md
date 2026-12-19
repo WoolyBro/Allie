@@ -22,6 +22,8 @@ update this file in the same commit, don't let code and doc drift apart.
 | Module / import system | File-path-based imports for v1 (`import "path/to/file.qs"`), resolved relative to the importing file; `allie.stdlib` resolved by name | A package registry / versioned dependency system is out of scope for v1 — see Deferred. |
 | Runtime error philosophy | Exceptions halt the running strategy (`allie.runtime.errors.AllieRuntimeError` hierarchy), distinct from `allie.errors.Diagnostic` | Simple, matches "this backtest run is now invalid, stop" semantics. Result-style propagation for partial-failure strategies is deferred. |
 | Statistical rigor | Multiple-comparisons correction is a *built-in* stdlib evaluation function (`allie.stdlib.significance`), not something the paper's author has to remember to apply by hand | The project tests 5 indicators (MA, MACD, RSI, Bollinger, EMA). Reporting the best Sharpe ratio across 5 strategies without correction (Bonferroni, or a permutation/Monte Carlo null) is p-hacking by construction. If this isn't structural, the paper's central claim is methodologically weak regardless of interpreter quality. |
+| Out-of-sample discipline | A sealed `split ... into train, test`: the test set can only be backtested, once, unconditionally, after everything is chosen; anything else is a compile error ("data snooping"). `walk_forward` repeats it per fold. *(Added in 0.2.)* | Look-ahead is a decision seeing a later bar; snooping is a *choice* seeing the data it will be judged on. A test set evaluated twenty times is a training set. Making it structural, like look-ahead, is the same thesis one level up. Checked syntactically (where a name appears), so the rule is exact, with no flow analysis to be wrong. |
+| Portfolio calendar | The union of the assets' dates. An asset without a bar on a date: its conditions are false, its orders wait, its position is valued at its last close. All dated or none; mixing is an error. *(Added in 0.2.)* | The alternatives — the intersection of dates, or forward-filling prices — either drop real bars of every other asset or invent trades at prices that never existed. The union keeps every real bar and never trades on a made-up one. |
 | Benchmarking | `benchmarks/` compares a Allie backtest against an equivalent hand-written pandas backtest | Gives the paper a concrete, falsifiable performance claim instead of a vibes-based one. |
 
 ## Considered alternatives (not chosen for v1, not ruled out forever)
@@ -47,7 +49,7 @@ week 6:
 - Tree-walking interpreter, brace-based syntax, static typing with local inference
 - The 5 target indicators (MA, MACD, RSI, Bollinger, EMA)
 - Event-driven backtest loop with a first-class slippage/cost model
-- Walk-forward / out-of-sample split tooling
+- Walk-forward / out-of-sample split tooling *(shipped in 0.2: `split` and `walk_forward`, sealed by the compiler)*
 - Multiple-comparisons correction (Bonferroni + permutation null) in `allie.stdlib.significance`
 - CLI with `--dump-tokens` / `--dump-ast` / `--trace`
 - One benchmark: Allie vs. hand-written pandas equivalent

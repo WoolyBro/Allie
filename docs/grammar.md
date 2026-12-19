@@ -12,7 +12,8 @@ program        → statement* EOF
 
 statement      → letStmt | funcDecl | ifStmt | whileStmt | forStmt
                | breakStmt | continueStmt | returnStmt | importStmt
-               | strategyDecl | backtestStmt | exprStmt | block
+               | strategyDecl | backtestStmt | splitStmt | walkForwardStmt
+               | exprStmt | block
 
 letStmt        → "let" IDENTIFIER (":" type)? "=" expression ";"
 funcDecl       → "func" IDENTIFIER "(" params? ")" ("->" type)? block
@@ -27,12 +28,18 @@ continueStmt   → "continue" ";"
 returnStmt     → "return" expression? ";"
 importStmt     → "import" STRING ";"
 
-strategyDecl   → "strategy" IDENTIFIER "{" whenClause* "}"
+strategyDecl   → "strategy" IDENTIFIER ("(" params? ")")? "{" whenClause* "}"
 whenClause     → "when" expression ":" statement
 backtestStmt   → backtest ";"
-backtest       → "backtest" IDENTIFIER "on" IDENTIFIER "from" term "to" term
-                 ("with" option ("," option)*)?
+backtest       → "backtest" IDENTIFIER "on" (IDENTIFIER | portfolio)
+                 ("from" term "to" term)? ("with" option ("," option)*)?
+portfolio      → "[" IDENTIFIER ("," IDENTIFIER)* ","? "]"
+                 ("weights" ("equal" | "[" term ("," term)* ","? "]"))?
+                 ("rebalance" ("never" | "daily" | "weekly" | "monthly"))?
 option         → IDENTIFIER ":" term
+
+splitStmt      → "split" term "at" term "into" IDENTIFIER "," IDENTIFIER ";"
+walkForwardStmt → "walk_forward" term "folds" term "into" IDENTIFIER "," IDENTIFIER block
 
 exprStmt       → expression ";"
 block          → "{" statement* "}"
@@ -128,6 +135,16 @@ with the offending line, a caret, and often a `help:` line:
 - Nesting deeper than 64 levels (parentheses, brackets, calls, blocks)
   or a statement nested more than 200 levels deep is an error, not a
   crash.
+
+### Contextual words
+
+`split`, `walk_forward`, `at`, `into`, `folds`, `weights`, `equal`,
+`rebalance` and the rebalance rules are not reserved. Each means
+something only where the productions above put it; anywhere else it is
+an ordinary name, so `let split: Int = 3;` still works.
+`split`/`walk_forward` start a statement only when a name follows them.
+A strategy takes exactly one parameter, and the type checker requires
+it to be a `PriceSeries`.
 
 ## Lexical structure
 

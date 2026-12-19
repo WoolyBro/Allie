@@ -246,3 +246,101 @@ runs in CI on every change that could break the page. The Python half is
 also tested without a browser, including one test that blocks
 `llvmlite` completely and runs every example, so the browser's
 limitation can't sneak back in.
+
+## Phase 4: a research tool — portfolios, a sealed test set, walk-forward
+
+### What changed
+
+- **Portfolios.** `backtest Trend on [ACME, BOLT, CORE] weights equal
+  rebalance monthly;` runs one strategy across several assets in one
+  account. Each asset gets its own share of the money, positions can be
+  put back to those shares every week or month, and the result shows the
+  whole account plus a line per asset.
+- **Strategies that take the series as a parameter.** `strategy
+  Trend(p: PriceSeries) { when SMA(p.close, 20) ... }` works out its
+  conditions again for each series it's tested on. Portfolios need this
+  (one strategy, many assets), and so does the test set.
+- **A sealed test set.** `split ACME at 0.7 into train, test;` gives you
+  the first 70% to experiment on and locks the rest. You can test on it
+  once, at the end, and that's all: looking at it, sweeping over it or
+  testing twice is a compile error that reads like the look-ahead ones.
+- **Walk-forward.** `walk_forward BOLT folds 4 into train, test { ... }`
+  repeats "choose on the past, test on what comes next" four times, then
+  joins the four test periods into one out-of-sample result.
+- The audit now cuts several files at the same *date*, and four new
+  examples run on synthetic data.
+
+### Why
+
+Look-ahead bias is one bar peeking at the next. Data snooping is the
+same cheat one level up: you try twenty ideas, check each on the "test"
+data, and keep the best. The test score then means as little as an exam
+you've already seen. Almost every backtesting tool leaves avoiding this
+to your self-discipline. Allie already made look-ahead a compile error,
+so making snooping one too extends the same promise. And a researcher
+tests strategies on more than one stock, so a portfolio is the minimum
+for this to be a real research tool rather than a demo.
+
+### The key decision, and the alternative
+
+**The look-ahead analysis tracks where each value came from.** The
+tricky case is the most common workflow: try five windows on `train`,
+keep the best, then test it on `test`. The best window is chosen using a
+backtest's Sharpe ratio, which summarizes every training bar. So for the
+training bars it *is* future information (trading it on `train` would
+be cheating, and is still rejected). For the test bars it isn't, because
+all of the training data comes before them. So every value now carries
+an *origin* ("computed only from split 1's training part"), and a
+backtest on split 1's test set ignores warnings that come only from
+split 1's training part. A test checks the boundary: a statistic from a
+*different* split's training part is still rejected.
+
+**Rejected: putting the sealing rules in the type checker.** That was
+the first version, and it worked, but its errors were one-line
+`TypeError`s. The brief asked for errors in the style of the look-ahead
+ones, with notes pointing at where the test set was sealed and where the
+loop starts. So the rules moved to their own small pass,
+`allie/semantic/snooping.py`, run inside the look-ahead analysis. The
+rules only ask *where* a name appears, so the check is exact.
+
+**Also rejected, for portfolios: lining assets up on the dates they all
+share.** If one stock is missing a day, that would delete the day for
+every stock. Filling the gap with the previous price would invent trades
+at prices that never existed. Instead the calendar is every date any
+asset has; on a day an asset has no bar, its orders wait and its
+position keeps its last price.
+
+### Questions an interviewer might ask
+
+**1. "How do you know the portfolio engine is right?"**
+
+Two independent checks. A pandas calculation of a basket held at fixed
+weights, written separately, must match the engine's equity curve to
+twelve decimal places, including a stock with missing days. And a
+portfolio with a single asset at weight 1 must trade exactly like the
+existing single-asset engine, fill for fill, on 40 random sets of
+prices, orders and costs. The second check matters most: the
+single-asset engine is already well tested, so any accounting
+difference shows up immediately. One of these oracle tests also found a
+real bug, where the walk-forward totals started from the first day's
+equity instead of the starting cash.
+
+**2. "Can't someone get around the sealed test set?"**
+
+Yes, from outside the program: load the same file again under another
+name, or rerun the program after reading the test result and change
+something. No compiler can stop a person learning from what they saw.
+What Allie stops is the program itself choosing by test results, which
+is how most snooping happens by accident, in a loop that evaluates every
+candidate. The docs say plainly what it can't see.
+
+**3. "Why does the test-set backtest compute indicators on the training
+bars too?"**
+
+Because that's what would have happened in real life. On the first test
+day, a 200-day moving average already has 200 days of history behind
+it. If you computed it only on the test bars, the first 199 test days
+would have no signal, and the test would be judged on a strategy that
+can't trade. Using earlier bars is safe here because the look-ahead
+analysis has already proved each condition uses only bars up to the
+current one.

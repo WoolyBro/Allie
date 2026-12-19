@@ -29,6 +29,8 @@ Two types exist internally but **cannot be written in source**:
   undermine the point of the type system.
 - `Strategy` — the type a `strategy` declaration binds, so `backtest`
   can verify its target through ordinary name lookup.
+- `TestSet` — the sealed half of a `split`, which can only be backtested
+  (see [Out-of-sample testing](#out-of-sample-testing-split-and-walk_forward)).
 
 ### Assignability
 
@@ -217,9 +219,15 @@ break; continue; return expr;
 import "path";                  // parses, resolves nothing (see limitations)
 
 strategy Name { when condition: action; ... }
+strategy Name(p: PriceSeries) { when SMA(p.close, 20) > p.close: action; ... }
 backtest Name on Symbol from 0 to 100;          // prints the results table
 let r = backtest Name on Symbol from 0 to 100;  // a BacktestResult
 backtest Name on Symbol from 0 to 100 with slippage: 0.001, stop_loss: 0.05;
+backtest Name on Symbol;                        // every bar
+backtest Name on [A, B, C] weights equal rebalance monthly;   // a portfolio
+
+split Symbol at 0.7 into train, test;           // `test` is sealed
+walk_forward Symbol folds 4 into train, test { ... backtest Name on test; }
 ```
 
 ### Strategies and backtests
@@ -273,6 +281,167 @@ print(r.sharpe);
   `r.returns` are the per-bar returns the Sharpe was computed from, so
   `sharpe(r.returns, 252) == r.sharpe` exactly; `r.returns[0]` is `NaN`,
   like `pct_change`.
+
+- **`from ... to ...` is optional**: without it, the backtest runs on
+  every bar.
+
+### Strategies with a price parameter
+
+```allie
+strategy Trend(p: PriceSeries) {
+    when SMA(p.close, 20) crosses_above SMA(p.close, 50): buy();
+    when SMA(p.close, 20) crosses_below SMA(p.close, 50): sell();
+}
+backtest Trend on AAPL;
+backtest Trend on MSFT;
+```
+
+A strategy can take one parameter: the series it runs on. Its
+conditions are then computed **at each backtest**, with `p` bound to
+that backtest's series — so one strategy runs on several symbols, which
+is what a portfolio and a test set need. The rest is as for a strategy
+without one:
+
+- The conditions read module-level variables as they are when the
+  backtest runs (a window chosen by a sweep, say). They can't read a
+  local of an enclosing function; the type checker says so.
+- The actions can't use `p`: an action runs on one bar, and `p` is
+  every bar. The resolver rejects it, with that reason.
+- The look-ahead analysis checks the conditions at each backtest, for
+  the series it runs on, so its errors name the backtest
+  ("in the backtest on 'train' at line 15").
+- Two strategies with a parameter can't share a name, since a backtest
+  finds its strategy's conditions by name on every backend.
+
+### Portfolios
+
+```allie
+backtest Trend on [ACME, BOLT, CORE] weights equal rebalance monthly;
+let r = backtest Trend on [ACME, BOLT] weights [0.6, 0.3] rebalance never with commission: 0.001;
+```
+
+One strategy, several assets, one account. The strategy must have a
+price parameter: its conditions are computed for each asset, on that
+asset's own bars, and its actions trade the asset whose condition fired.
+
+- **Weights.** `weights equal` gives each asset 1/N of the account (the
+  default); `weights [...]` sets them: each 0 or more, adding up to at
+  most 1, the rest staying in cash. They are `Float` expressions, so a
+  weight sweep is a loop; literal weights are checked at compile time,
+  computed ones when they run.
+- **Orders** work as in a single-asset backtest, on the asset's share
+  of the account: `buy()` holds `weight` × equity in it, `target(0.5)`
+  half that, `short()` minus `weight`. Fills and costs follow the same
+  rules, sized against the whole account's equity with each asset at its
+  latest price. A one-asset portfolio at weight 1 trades exactly as a
+  single-asset backtest does — tested fill for fill.
+- **Rebalancing** puts drifted positions back to their weights:
+  `never` (the default; only orders trade), `daily`, `weekly` or
+  `monthly` (the first bar of each new ISO week or calendar month; these
+  need dates). A rebalance trades where an order fills and pays the same
+  costs. Only the calendar decides when, so it can't look ahead.
+- **Missing bars.** If every asset has dates, the calendar is the
+  **union** of their dates. On a date an asset has no bar, its
+  conditions are false, its orders wait for its next bar, and its
+  position is valued at its last close; before its first bar it holds
+  nothing. Its signals are computed on its own bars *first*, so a
+  missing day never opens a gap inside an SMA window. If no asset has
+  dates, all must have the same number of bars. Some with dates and some
+  without is an error: they can't be lined up honestly.
+- **The result** is the account's: the usual metrics, plus an `Assets`
+  and `Rebalance` row and a per-asset table of weight, trades and P&L
+  in the printed table. Buy & Hold is the weighted basket held from the
+  first bar. `from ... to ...` counts calendar bars.
+
+Not supported in a portfolio yet, each with a compile-time or run-time
+error rather than a silent answer: `stop_loss` and `take_profit`, a test
+set as an asset, and `backtest_pvalue` of the result.
+
+### Out-of-sample testing: `split` and `walk_forward`
+
+```allie
+split ACME at 0.7 into train, test;
+```
+
+`train` is an ordinary `PriceSeries`: the bars before the split, to
+explore, sweep and fit on freely. `test` is a **sealed test set**: the
+rest. `at` is a fraction of the bars (`0.7`) or a bar index (`700`);
+both sides must keep at least one bar.
+
+A program can do exactly one thing with a test set: **backtest a
+strategy on it, once, unconditionally, after everything is chosen.**
+Everything else is a compile error, because each is a way for the test
+result to stop being out of sample:
+
+| Rejected | Why |
+|---|---|
+| `print(test.close)`, `len(test.close)`, `let t = test;`, passing it to a function | reads the test bars |
+| evaluating it inside a loop | a sweep that evaluates each candidate on it picks the winner by test results |
+| inside an `if`, a function or a strategy's action | whether, or how often, it runs could depend on what has been seen |
+| evaluating it a second time | choosing between the two by their results |
+| `ACME.close`, before or after the split | reads the test bars by another name: the split series is used up |
+| `from ... to ...` on it | it is evaluated whole |
+| a strategy without a price parameter on it | its conditions must be computed for the test bars |
+
+```
+error: data snooping: the test set 'test' is evaluated inside a loop. In a parameter
+sweep, evaluating each candidate on the test set picks the winner by its test
+results, which is what the split is there to prevent (21:5)
+  help: sweep on the training part, then evaluate the one you chose, once, after the loop
+note: the loop starts here (20:1)
+note: 'test' is sealed here (17:1)
+```
+
+The strategy's conditions are computed over the *whole* series and
+then windowed to the test bars, as for `from ... to ...`: an SMA(…, 200)
+starts the test window warmed up, as it would have been in real time.
+The look-ahead analysis has proved each condition uses only earlier
+bars, so the training bars are history here, not a leak.
+
+**Choosing on train, evaluating on test.** A window chosen from
+backtest results on `train` — the sweep winner — is a statistic of
+every training bar. Trading it on `train` is look-ahead, and still
+rejected. Trading it on `test` is not: every training bar comes before
+every test bar. The analysis tracks what each value was computed from,
+so it accepts exactly this ([examples/split.qs](../examples/split.qs)):
+
+```allie
+let slow: Int = 60;
+strategy Trend(p: PriceSeries) { when SMA(p.close, 20) crosses_above SMA(p.close, slow): buy(); }
+split ACME at 0.7 into train, test;
+let best: Float = 0.0 - 1000.0;
+let chosen: Int = 60;
+for let w: Int = 40; w <= 120; w = w + 20 {
+    slow = w;
+    let r = backtest Trend on train;
+    if r.sharpe > best { best = r.sharpe; chosen = w; }
+}
+slow = chosen;
+backtest Trend on test;   // accepted; `backtest Trend on train;` here is rejected
+```
+
+**Walk-forward** repeats that over time:
+
+```allie
+walk_forward BOLT folds 4 into train, test {
+    ... sweep on train, choose ...
+    backtest Trend on test;
+}
+```
+
+The bars are cut into folds + 1 equal blocks. Fold k trains on every
+block before block k (an *anchored* window, growing each fold) and tests
+on block k. The body runs once per fold, in its own scope, and must
+evaluate on that fold's `test` exactly once, by the same rules as a
+split. After the last fold Allie prints each fold's test result and
+stitches the test windows into one out-of-sample equity curve, each fold
+starting where the last left off. Every bar of that curve was traded by
+a strategy chosen without seeing it; it is the honest estimate
+([examples/walk_forward.qs](../examples/walk_forward.qs)).
+
+What the rules can't see: the same file loaded again under another name,
+or a person rerunning the program after looking at the test result. No
+compiler can.
 
 ### Orders
 
@@ -357,6 +526,9 @@ came first, and the pessimistic reading is the safe one.
 | `win_rate`, `profit_factor`, `avg_trade_return` | `Float` | over completed trades, after costs; `NaN` with none |
 | `equity`, `returns`, `drawdown`, `position` | `Series[Float]` | one value per bar of the window; `position` is the signed fraction of equity held |
 | `trade_returns` | `Series[Float]` | one per completed trade: its P&L after costs over its entry value |
+
+For a portfolio, every field is the account's; `trades` counts every
+asset's round trips.
 
 ---
 
@@ -640,7 +812,11 @@ off, the slang words are ordinary names (`let fr = 1;` is fine).
 
 Lookup is **case-sensitive**: `Ahhh` is `while`; `ahhh` is an identifier.
 
-Quant keywords and `and`/`or` have no slang spelling.
+Quant keywords and `and`/`or` have no slang spelling. `split`,
+`walk_forward`, `weights`, `rebalance` and the other words of those
+statements are contextual, not reserved: they mean something only in
+their place, and are ordinary names everywhere else
+([grammar](grammar.md#contextual-words)).
 
 <!-- BEGIN GENERATED KEYWORDS -- do not hand-edit; run scripts/generate_keywords_doc.py -->
 
@@ -747,7 +923,11 @@ ahead if a decision it makes at bar t changes when the bars after t are
 removed. It runs the program once more for every bar t, with each
 `load(...)` cut to bars 0..t. It then compares what every backtest
 decided at the bars both runs had: which `when` conditions held, the
-orders placed and their sizes, and the trades closed, stops included.
+orders placed and their sizes, and the trades closed, stops included —
+per asset, for a portfolio. With several files, every one is cut at the
+same date, so a portfolio's calendar stays aligned. A backtest on a test
+set is compared only when the split is at a bar index (`at 700`): a
+fraction, like a walk-forward fold, moves with the bar count.
 
 ```
 $ allie check --audit examples/cheat_demo.qs
@@ -781,12 +961,13 @@ What it can't see:
   module-level variables are resolved where it is called or backtested,
   so a local there with the same name would be read instead.
 
-Where it is stricter than it needs to be: choosing a strategy by a
-backtest's results, such as the window with the best `r.sharpe`, and then
-trading it is rejected even when the choice used only earlier bars, as
-in a train/test split. Bar ranges are run-time values, so the analysis
-can't tell which bars a statistic covered. Report the in-sample winner
-through `deflated_sharpe` instead, which corrects for having picked it.
+Where it is stricter than it needs to be: choosing a window by a
+backtest's results and trading it on bars written as a `from ... to ...`
+range is rejected even when the choice used only earlier bars, since a
+range is a run-time value and the analysis can't tell which bars a
+statistic covered. Use `split` instead: there the analysis knows the
+training bars all come before the test bars, and accepts exactly that
+([Out-of-sample testing](#out-of-sample-testing-split-and-walk_forward)).
 
 ## Known limitations
 
@@ -794,10 +975,10 @@ through `deflated_sharpe` instead, which corrects for having picked it.
   resolution. Deliberately inert rather than half-working.
 - **No `Matrix` literal syntax.** A matrix is built from series with
   `matrix(values, rows, cols)` and `with_column`, not written out.
-- **No series slicing.** A statistic over the first N bars only — a
-  threshold fitted on a training window — can't be computed; and
-  because of that, a whole-series statistic is rejected in a condition
-  even where a careful author meant it to cover only earlier bars.
+- **No general series slicing.** `split` gives the training part as its
+  own series, so a threshold fitted on it is fine on the test set; but
+  there is no `s[a:b]`, and a statistic over an arbitrary range of bars
+  can't be computed.
 - **`break`/`continue` cannot escape a `when` action.** It's a per-bar
   callback; there's no enclosing loop to leave. A loop written *inside*
   the action is fine.
@@ -807,10 +988,13 @@ through `deflated_sharpe` instead, which corrects for having picked it.
 - **Field access is typed only for `PriceSeries` and `BacktestResult`.**
   Anything else is accepted as `Void` rather than claiming a type that
   can't be verified.
-- **The backtest trades one symbol on daily-style bars.** No portfolio
-  of several symbols, no volume limits or partial fills, no borrow cost
-  for shorts or interest on cash, and the risk-free rate in Sharpe is 0.
-  Stops are fractions of the entry price, not trailing.
+- **Backtests run on daily-style bars**, of one symbol or a portfolio.
+  No volume limits or partial fills, no borrow cost for shorts or
+  interest on cash, and the risk-free rate in Sharpe is 0. Stops are
+  fractions of the entry price, not trailing, and not yet available in a
+  portfolio.
+- **Walk-forward windows are anchored**, not rolling, and folds are
+  equal numbers of bars rather than calendar periods.
 - **A strategy's actions can't read the current bar's index.** Per-bar
   logic belongs in the condition, which can express it with series
   operators; the action decides only *what* to do.

@@ -23,6 +23,29 @@ ways that break existing programs; each one is listed under **Changed**.
 
 ### Added
 
+- **Portfolio backtests**: `backtest S on [A, B, C] weights equal
+  rebalance monthly;` runs one strategy on several assets in one
+  account, with set weights or equal ones, rebalancing never, daily,
+  weekly or monthly, and a documented policy for days an asset has no
+  bar (the calendar is the union of the dates). The result adds a
+  per-asset table. Tested against pandas and, for one asset, against the
+  single-asset engine fill for fill.
+- **Strategies with a price parameter**: `strategy S(p: PriceSeries)`
+  computes its conditions at each backtest, for the series it runs on.
+- **`split X at 0.7 into train, test;`**: a sealed out-of-sample split.
+  Reading the test set, evaluating it in a loop, an `if`, a function or
+  an action, evaluating it twice, or using `X` again is a compile error
+  (`error: data snooping: ...`), with notes in the style of the
+  look-ahead errors. A window chosen on `train` is accepted on `test`
+  and still rejected on `train`: the look-ahead analysis now tracks what
+  each value was computed from.
+- **`walk_forward X folds 4 into train, test { ... }`**: anchored
+  walk-forward evaluation, with each fold's test result and one stitched
+  out-of-sample equity curve.
+- `examples/portfolio.qs`, `split.qs`, `walk_forward.qs` and
+  `snooping_demo.qs`, on synthetic data from
+  `scripts/make_synthetic_data.py`; all in the playground too.
+- `backtest S on X;` with no `from ... to ...` runs on every bar.
 - `--slang` on `allie run`, `allie check`, `allie repl` and `main.py`.
 - A hint when a slang word is used as a keyword with slang off, naming
   both fixes.
@@ -44,6 +67,12 @@ ways that break existing programs; each one is listed under **Changed**.
   underlines diagnostics where the CLI points, charts every backtest's
   equity, and puts the whole program in a shareable link. Playwright
   smoke tests run in CI; publishing to GitHub Pages is a manual workflow.
+
+### Changed (look-ahead audit)
+
+- `allie check --audit` cuts every loaded file at the same *date* when
+  they all have dates, rather than at the same bar count, so files with
+  different calendars stay aligned. Single-file programs are unaffected.
 
 ### Fixed
 

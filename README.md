@@ -27,8 +27,12 @@ has every number, and the Allie version that refuses to compile.
 [playground](playground/README.md) runs the real compiler through
 Pyodide. Pick `cheat_demo`, press Run, and watch it refuse.
 
-Two more things it checks for you:
+Three more things it checks for you:
 
+- **Peeking at the test set.** Hold back the last 30% of the data to
+  test on, and the only honest thing to do with it is test, once, at the
+  end. Allie seals it: looking at it, sweeping over it or testing twice
+  doesn't compile.
 - **Luck.** Try twenty versions of a strategy and the best one will look
   good even if all twenty are noise. Allie tells you how likely the
   winner's result is to be real, once you count the twenty tries.
@@ -46,9 +50,11 @@ types, a numpy-backed indicator library, first-class
 compose because they lower to the same IR. Three things it does that a
 backtesting *library* structurally cannot:
 
-- **Look-ahead bias is a compile error.** A taint analysis rejects any
-  decision that could see a later bar, and `allie check --audit` confirms
-  it by experiment. See below.
+- **Look-ahead bias is a compile error, and so is peeking at the test
+  set.** A taint analysis rejects any decision that could see a later
+  bar, and `allie check --audit` confirms it by experiment. A sealed
+  `split` makes data snooping — choosing by test results — a compile
+  error too. See below.
 - **"Is it real, or the best of many tries?" is built in.** A backtest's
   timing is tested against its own positions shifted in time, a sweep's
   winner has its Sharpe deflated for being the winner, and Holm and
@@ -278,6 +284,49 @@ The test suite holds the analysis to that definition. Across hundreds of
 generated programs, every one the analysis accepts must pass the audit.
 For each kind of source and decision the analysis rejects, there is a
 program in which it changes a trade.
+
+## So is peeking at the test set
+
+Look-ahead is one bar seeing the next. Data snooping is the same
+mistake one level up: choosing a strategy by looking at the data it will
+be judged on. Evaluate twenty candidates on the test set, keep the best,
+and the test set has quietly become a training set.
+
+```allie
+split ACME at 0.7 into train, test;      // `test` is sealed
+for let w: Int = 40; w <= 120; w = w + 20 {
+    slow = w;
+    let r = backtest Trend on train;     // sweep on the training part, freely
+    if r.sharpe > best { best = r.sharpe; chosen = w; }
+}
+slow = chosen;
+backtest Trend on test;                  // once, unconditionally, at the end
+```
+
+Anything else with `test` is a compile error: reading its bars,
+evaluating it inside a loop or an `if`, evaluating it twice, or reading
+`ACME` again after the split. The look-ahead analysis knows the training
+bars all come before the test bars, so the window chosen on `train` is
+accepted on `test`, and rejected if traded on `train` itself.
+
+```
+$ allie check examples/snooping_demo.qs
+error: data snooping: the test set 'test' is evaluated inside a loop. In a parameter
+sweep, evaluating each candidate on the test set picks the winner by its test
+results, which is what the split is there to prevent (21:5)
+  help: sweep on the training part, then evaluate the one you chose, once, after the loop
+note: the loop starts here (20:1)
+note: 'test' is sealed here (17:1)
+```
+
+`walk_forward BOLT folds 4 into train, test { ... }` repeats the choice
+over time and stitches every test window into one out-of-sample equity
+curve ([examples/walk_forward.qs](examples/walk_forward.qs)), and
+`backtest Trend on [ACME, BOLT, CORE] weights equal rebalance monthly`
+runs one strategy across a portfolio, with a documented policy for days
+an asset has no bar ([examples/portfolio.qs](examples/portfolio.qs)).
+The examples use synthetic data from
+[`scripts/make_synthetic_data.py`](scripts/make_synthetic_data.py).
 
 ## Is it real, or the best of many tries?
 

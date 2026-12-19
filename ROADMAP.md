@@ -315,3 +315,22 @@ Verified clean without changes: stdlib functions registered once and never speci
 - [x] Phase completion tags applied (`v0.0-setup` … `v1.0-allie`), so the commit history itself documents the incremental build.
 
 510 tests, 93% coverage, ruff + mypy clean.
+
+## v0.2 — A research tool: portfolios, sealed splits, walk-forward (done)
+
+- [x] Strategies with a price parameter, computed per backtest on every backend
+- [x] Portfolio backtests: weights, rebalancing, the union-calendar missing-bar policy, per-asset results; tested against pandas and against the single-asset engine
+- [x] `split ... into train, test`: data snooping as a compile error (`allie/semantic/snooping.py`)
+- [x] The look-ahead analysis accepts a choice made on `train` when evaluated on `test`, and only there
+- [x] `walk_forward`: anchored folds, a stitched out-of-sample curve
+- [x] The audit cuts files by date and compares per asset; `--verify` covers all of it
+
+### Left for later
+
+- **Rolling walk-forward** (a fixed-length training window) and folds by calendar period rather than bar count.
+- **Stops in a portfolio**: `stop_loss` / `take_profit` are rejected there today, with an error.
+- **A test set inside a portfolio** (`backtest S on [test_a, test_b]`): rejected today.
+- **`backtest_pvalue` of a portfolio**: needs a timing test for several positions at once; rejected with an error today.
+- **Per-asset results as values** (`r.assets`), not only in the printed table; and the walk-forward report as a value rather than printed.
+- **Date-based ranges** (`from "2022-01-01"`), and a split at a date.
+- **The look-ahead audit for fractional splits and walk-forward folds**: their windows move with the bar count, so those test-set backtests aren't compared; a split at a bar index is.
