@@ -60,3 +60,7 @@ playground/node_modules/
 playground/dist/
 playground/test-results/
 playground/playwright-report/
+
+# The VS Code extension's npm packages and packaged .vsix.
+editors/vscode/node_modules/
+editors/vscode/*.vsix

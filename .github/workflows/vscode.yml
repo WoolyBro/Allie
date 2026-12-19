@@ -1,0 +1,50 @@
+name: VS Code extension
+
+# Tests the extension in editors/vscode against the real `allie check
+# --json`, checks its generated grammar is current, and packages the
+# .vsix as a download on the run's page. Publishing to the marketplace
+# is not automated.
+on:
+  push:
+    paths: ["editors/vscode/**", "allie/**", "examples/**", ".github/workflows/vscode.yml"]
+  pull_request:
+    paths: ["editors/vscode/**", "allie/**", "examples/**", ".github/workflows/vscode.yml"]
+
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Allie
+        run: python -m pip install ../..
+
+      - name: The grammar matches the compiler's tables
+        run: python build_grammar.py --check
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+
+      - name: Install (exact versions from package-lock.json)
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Package
+        run: npm run package
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: allie-vscode
+          path: editors/vscode/allie.vsix

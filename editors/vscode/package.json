@@ -1,0 +1,76 @@
+{
+  "name": "allie",
+  "displayName": "Allie",
+  "description": "Highlighting and compiler errors for Allie, the trading-strategy language where look-ahead bias and peeking at the test set are compile errors.",
+  "version": "0.1.0",
+  "publisher": "woolybro",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/WoolyBro/Allie",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "allie",
+    "backtesting",
+    "trading",
+    "quant"
+  ],
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onLanguage:allie"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "allie",
+        "aliases": [
+          "Allie",
+          "allie"
+        ],
+        "extensions": [
+          ".qs"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "allie",
+        "scopeName": "source.allie",
+        "path": "./syntaxes/allie.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Allie",
+      "properties": {
+        "allie.command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "allie"
+          ],
+          "markdownDescription": "How to run Allie, as a program and its first arguments. The default runs `allie` from your `PATH`; for a virtual environment use, for example, `[\"/path/to/venv/bin/python\", \"-m\", \"allie\"]`."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "package": "vsce package --out allie.vsix"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "4.1.1",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.4.1"
+  }
+}

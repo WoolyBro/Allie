@@ -1,0 +1,7 @@
+# Only the manifest, src/, syntaxes/, the language configuration, README
+# and LICENSE go into the .vsix.
+test/**
+node_modules/**
+build_grammar.py
+package-lock.json
+*.vsix
