@@ -322,6 +322,13 @@ def backtest_pvalue(result: BacktestResult) -> float:
     isolates the one thing the strategy chose. Buy-and-hold, or a
     strategy that never trades, has no timing to test and scores 1.
     """
+    if result.assets:
+        # Shifting one position series against one price series has no
+        # counterpart yet for several assets held at once (ROADMAP.md).
+        raise AllieValueError(
+            "backtest_pvalue: a portfolio's timing test isn't supported yet; "
+            "test each asset with its own backtest"
+        )
     positions = np.asarray(result.positions, dtype=np.float64)
     closes = np.asarray(result.closes, dtype=np.float64)
     if len(positions) != len(closes):

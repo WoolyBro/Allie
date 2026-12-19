@@ -105,7 +105,7 @@ import math
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -234,6 +234,7 @@ class Trade:
     pnl: float = 0.0
     entry_notional: float = 1.0
     exit_reason: str = "signal"  # or "stop_loss", "take_profit", "ruin"
+    symbol: str = ""  # in a portfolio, the asset traded
 
     @property
     def return_pct(self) -> float:
@@ -253,6 +254,18 @@ class BacktestMetrics:
     sortino: float = 0.0
 
 
+@dataclass(frozen=True)
+class AssetResult:
+    """One asset's part of a portfolio backtest (allie/quant/portfolio.py)."""
+
+    symbol: str
+    weight: float  # of equity, when its strategy holds all it may
+    trades: int
+    pnl: float  # profit and loss over the window, after its costs, held to the end
+    costs: float
+    bars: int  # bars of the window it had a price on
+
+
 @dataclass
 class BacktestResult:
     strategy_name: str
@@ -267,6 +280,12 @@ class BacktestResult:
     period: tuple[str, str] | None = None
     ruined_at: int | None = None
     closes: list[float] = field(default_factory=list)  # the window's, for backtest_pvalue
+    # A portfolio's: each asset's part, how it rebalances, and per bar
+    # whether anything was held (its positions are net, so a hedged book
+    # can net to 0 while holding).
+    assets: tuple[AssetResult, ...] = ()
+    rebalance: str = ""
+    held: list[bool] | None = None
 
     # -- trade statistics --
 
@@ -296,6 +315,8 @@ class BacktestResult:
 
     @property
     def exposure(self) -> float:
+        if self.held is not None:
+            return float(np.mean(self.held)) if self.held else 0.0
         if not self.positions:
             return 0.0
         return float(np.mean(np.asarray(self.positions) != 0.0))
@@ -319,9 +340,17 @@ class BacktestResult:
         m = self.metrics
         c = self.config
         execution = "next bar open" if c.fill == "open" else "signal bar close"
+        if self.assets:
+            equal = len({asset.weight for asset in self.assets}) == 1
+            symbols = [
+                ("Assets", f"{len(self.assets)}, {'equal' if equal else 'set'} weights"),
+                ("Rebalance", self.rebalance),
+            ]
+        else:
+            symbols = [("Symbol", self.symbol)]
         setup = [
             ("Strategy", self.strategy_name),
-            ("Symbol", self.symbol),
+            *symbols,
             *([("Period", f"{self.period[0]} to {self.period[1]}")] if self.period else []),
             ("Bars", f"{len(self.equity_curve)}"),
             ("Fills", execution),
@@ -358,6 +387,12 @@ class BacktestResult:
             if i:
                 lines.append(thin)
             lines.extend(f"{label:<16}{value:>{width - 16}}" for label, value in section)
+        if self.assets:
+            lines += [thin, f"{'Asset':<10}{'Weight':>8}{'Trades':>8}{'P&L':>14}"]
+            lines += [
+                f"{a.symbol[:10]:<10}{_pct(a.weight):>8}{a.trades:>8}{a.pnl:>14,.2f}"
+                for a in self.assets
+            ]
         lines.append(rule)
         return "\n".join(lines)
 
@@ -620,26 +655,11 @@ class BacktestEngine:
         equity = self.cash + self.shares * price
         if fraction != 0.0 and equity <= 0.0:
             return  # nothing left to trade with
-        gap = fraction * equity - self.shares * price  # value to buy (+) or sell (-)
-        if fraction != 0.0 and abs(gap) <= _DUST * equity:
+        fill = solve_fill(fraction, self.shares, price, equity, self.config)
+        if fill is None:
             return  # already there
+        delta, fill_price, per_share = fill
         slippage, commission = self.config.slippage, self.config.commission
-        buying = gap > 0
-        fill_price = price * (1 + slippage) if buying else price * (1 - slippage)
-        # Cash per share traded, commission included: paid when buying,
-        # received when selling.
-        per_share = fill_price * (1 + commission) if buying else fill_price * (1 - commission)
-        if fraction == 0.0:
-            delta = -self.shares
-        else:
-            # Each share traded moves equity by (price - per_share), so
-            # (shares + delta) * price = fraction * (equity + delta * (price - per_share)).
-            denominator = price + fraction * (per_share - price)
-            if denominator <= 0.0:
-                raise AllieValueError(
-                    f"target: {fraction} times equity is more leverage than these costs allow"
-                )
-            delta = gap / denominator
         before = self.shares
         self.cash -= delta * per_share
         self.shares = before + delta if fraction != 0.0 else 0.0
@@ -673,6 +693,35 @@ class BacktestEngine:
                 )
             )
             self._open_trade = None
+
+
+def solve_fill(
+    fraction: float, shares: float, price: float, equity: float, config: BacktestConfig
+) -> tuple[float, float, float] | None:
+    """The shares to trade so a position ends at exactly `fraction` of
+    `equity` *after* the fill's own costs, valued at `price`: (shares,
+    the fill price, cash per share), or None if it is already there.
+    `equity` is the whole account's, so the portfolio engine sizes each
+    asset with this too."""
+    gap = fraction * equity - shares * price  # value to buy (+) or sell (-)
+    if fraction != 0.0 and abs(gap) <= _DUST * equity:
+        return None
+    slippage, commission = config.slippage, config.commission
+    buying = gap > 0
+    fill_price = price * (1 + slippage) if buying else price * (1 - slippage)
+    # Cash per share traded, commission included: paid when buying,
+    # received when selling.
+    per_share = fill_price * (1 + commission) if buying else fill_price * (1 - commission)
+    if fraction == 0.0:
+        return -shares, fill_price, per_share
+    # Each share traded moves equity by (price - per_share), so
+    # (shares + delta) * price = fraction * (equity + delta * (price - per_share)).
+    denominator = price + fraction * (per_share - price)
+    if denominator <= 0.0:
+        raise AllieValueError(
+            f"target: {fraction} times equity is more leverage than these costs allow"
+        )
+    return gap / denominator, fill_price, per_share
 
 
 def _buy_and_hold(closes: np.ndarray) -> float:
@@ -853,17 +902,18 @@ def run_backtest(
     engine = BacktestEngine(sliced_prices, config)
     result = engine.run(strategy_name, symbol, sliced_clauses)
     if _observers:
-        record = BacktestRecord(
-            strategy_name=strategy_name,
-            symbol=symbol,
-            start=start,
-            end=clamped_end,
-            signals=tuple(clause.signal.data for clause in clauses),
-            orders=tuple(engine.orders),
-            result=result,
+        notify(
+            BacktestRecord(
+                strategy_name=strategy_name,
+                symbol=symbol,
+                start=start,
+                end=clamped_end,
+                signals=tuple(clause.signal.data for clause in clauses),
+                orders=tuple(engine.orders),
+                result=result,
+                bars=n_bars,
+            )
         )
-        for observe in list(_observers):
-            observe(record)
     return result
 
 
@@ -883,9 +933,20 @@ class BacktestRecord:
     signals: tuple[np.ndarray, ...]
     orders: tuple[tuple[int, float], ...]
     result: BacktestResult
+    bars: int = 0  # in the data it ran on: the calendar, for a portfolio
+    # A portfolio's: what each signal is (its clause and asset), and the
+    # asset each order was for, in step with `orders`.
+    signal_labels: tuple[str, ...] = ()
+    order_assets: tuple[str, ...] = ()
 
 
 _observers: list[Callable[[BacktestRecord], None]] = []
+
+
+def notify(record: BacktestRecord) -> None:
+    """Hands a finished backtest to every observer."""
+    for observe in list(_observers):
+        observe(record)
 
 
 @contextmanager
@@ -1000,10 +1061,23 @@ def _resolve_when_body(body_fn: str) -> Callable[[], None]:
 # outer engine -- not reachable from today's grammar, but the stack costs
 # nothing and removes the failure mode entirely.
 
-_engine_stack: list[BacktestEngine] = []
+
+class OrderTaker(Protocol):
+    """What the order builtins call: a single-asset engine, or a
+    portfolio's (allie/quant/portfolio.py), which routes each order to
+    the asset whose action placed it."""
+
+    def buy(self) -> None: ...
+    def sell(self) -> None: ...
+    def short(self) -> None: ...
+    def cover(self) -> None: ...
+    def target(self, fraction: float) -> None: ...
 
 
-def _push_engine(engine: BacktestEngine) -> None:
+_engine_stack: list[OrderTaker] = []
+
+
+def _push_engine(engine: OrderTaker) -> None:
     _engine_stack.append(engine)
 
 
@@ -1012,5 +1086,5 @@ def _pop_engine() -> None:
         _engine_stack.pop()
 
 
-def current_engine() -> BacktestEngine | None:
+def current_engine() -> OrderTaker | None:
     return _engine_stack[-1] if _engine_stack else None

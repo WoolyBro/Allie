@@ -18,13 +18,13 @@ each one does to the position is in allie/quant/backtest_engine.py
 
 from __future__ import annotations
 
-from allie.quant.backtest_engine import BacktestEngine, current_engine
+from allie.quant.backtest_engine import OrderTaker, current_engine
 from allie.runtime.errors import AllieValueError
 from allie.stdlib.registry import register
 from allie.typechecker.types import FLOAT, VOID, FunctionType
 
 
-def _require_engine(name: str) -> BacktestEngine:
+def _require_engine(name: str) -> OrderTaker:
     engine = current_engine()
     if engine is None:
         raise AllieValueError(
