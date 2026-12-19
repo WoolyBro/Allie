@@ -1,0 +1,83 @@
+name: Release
+
+# Publishes allie-lang to PyPI when a version tag (v0.2.0, v1.0.0, ...) is
+# pushed. There's no password or API token anywhere: PyPI's Trusted
+# Publishing checks that the upload comes from this workflow in this
+# repository, in the `pypi` environment. docs/releasing.md has the
+# one-time setup and the steps of a release.
+on:
+  push:
+    # Versions only: not the older phase tags such as v1.0-allie.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: The tag names the version in allie/__init__.py
+        run: |
+          version=$(python -c "import ast, pathlib; tree = ast.parse(pathlib.Path('allie/__init__.py').read_text()); print(next(n.value.value for n in tree.body if isinstance(n, ast.Assign) and n.targets[0].id == '__version__'))")
+          echo "tag $GITHUB_REF_NAME, package $version"
+          test "$GITHUB_REF_NAME" = "v$version"
+
+      # PyPI shows only the README, so its links to the repository's
+      # files must be absolute: pinned to this tag. Never committed.
+      - name: Point the README's links at this release
+        run: python scripts/pypi_readme.py "$GITHUB_REF_NAME"
+
+      - name: Build the sdist and wheel
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+
+      # Install the wheel in a fresh virtual environment, away from the
+      # source tree, and run the examples on all three backends.
+      - name: Smoke-test the wheel
+        run: |
+          python -m venv /tmp/clean
+          /tmp/clean/bin/pip install dist/*.whl
+          mkdir -p /tmp/outside/examples/data /tmp/outside/tests/fixtures
+          cp examples/*.qs /tmp/outside/examples/
+          cp examples/data/*.csv /tmp/outside/examples/data/
+          cp tests/fixtures/*.csv /tmp/outside/tests/fixtures/
+          cd /tmp/outside
+          /tmp/clean/bin/allie --version
+          for example in blended portfolio split walk_forward; do
+            /tmp/clean/bin/allie run "examples/$example.qs" --verify > /dev/null
+          done
+          if /tmp/clean/bin/allie check examples/snooping_demo.qs 2> /dev/null; then
+            echo "snooping_demo.qs should have been rejected"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/allie-lang
+    permissions:
+      id-token: write  # what Trusted Publishing proves its identity with
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
