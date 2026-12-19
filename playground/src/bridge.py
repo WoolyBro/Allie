@@ -22,16 +22,9 @@ import math
 import re
 from pathlib import Path
 
-import allie.stdlib as stdlib
+from allie import findings
 from allie.cli import main
-from allie.errors import DiagnosticBag, Severity
-from allie.lexer.lexer import Lexer
-from allie.parser.parser import Parser
 from allie.quant.backtest_engine import BacktestRecord, observe_backtests
-from allie.semantic.lookahead import check_lookahead
-from allie.semantic.resolver import Resolver
-from allie.typechecker.checker import TypeChecker
-from allie.typechecker.errors import QSTypeError
 
 PROGRAM = Path("program.qs")
 _COMMANDS = {
@@ -78,36 +71,14 @@ def _mark(line: int, column: int, length: int, message: str, severity: str) -> d
 
 
 def marks(source: str) -> list[dict[str, object]]:
-    """Where the static checks object, pass by pass, stopping at the
-    first pass that does -- as `allie check` does."""
-    lexer = Lexer(source)
-    tokens = lexer.scan_tokens()
-    if lexer.errors:
-        return [_mark(e.line, e.column, e.length, e.message, "error") for e in lexer.errors]
-    diagnostics = DiagnosticBag()
-    program = Parser(tokens, diagnostics).parse()
-    if not diagnostics.has_errors():
-        Resolver(diagnostics).resolve(program)
-    if not diagnostics.has_errors():
-        checker = TypeChecker()
-        for name, signature in stdlib.builtin_function_types().items():
-            checker.env.define(name, signature)
-        try:
-            checker.check(program)
-        except QSTypeError:
-            return [_mark(e.line, e.column, e.length, e.message, "error") for e in checker.errors]
-        check_lookahead(program, diagnostics)
-    return [
-        _mark(
-            d.span.line,
-            d.span.column,
-            d.span.length,
-            d.message,
-            "error" if d.severity is Severity.ERROR else "info",
-        )
-        for d in diagnostics.diagnostics
-        if d.severity in (Severity.ERROR, Severity.NOTE)
-    ]
+    """Where the static checks object -- the findings `allie check
+    --json` reports (allie/findings.py), each error followed by its notes."""
+    found: list[dict[str, object]] = []
+    for finding in findings.check(source):
+        severity = "error" if finding.severity == "error" else "warning"
+        found.append(_mark(finding.line, finding.column, finding.length, finding.message, severity))
+        found += [_mark(n.line, n.column, n.length, n.message, "info") for n in finding.related]
+    return found
 
 
 _RUNTIME_POSITION = re.compile(r"Line (\d+), Column (\d+)")

@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import json
 import os
 import sys
 import time
@@ -103,23 +104,29 @@ class _Phases:
 
 def _read_source(source_path: Path) -> str | None:
     """The program text, or None after reporting why it can't be read."""
+    text, problem = _read_text(source_path)
+    if problem is not None:
+        print(f"error: {problem}", file=sys.stderr)
+    return text
+
+
+def _read_text(source_path: Path) -> tuple[str | None, str | None]:
+    """The program text, or None and why it can't be read."""
     if str(source_path) == "-":
-        return sys.stdin.read()
+        return sys.stdin.read(), None
     try:
-        return source_path.read_text(encoding="utf-8")
+        return source_path.read_text(encoding="utf-8"), None
     except FileNotFoundError:
-        print(f"error: no such file: {source_path}", file=sys.stderr)
+        return None, f"no such file: {source_path}"
     except IsADirectoryError:
-        print(f"error: {source_path} is a directory, not an Allie source file", file=sys.stderr)
+        return None, f"{source_path} is a directory, not an Allie source file"
     except PermissionError:
-        print(f"error: no permission to read {source_path}", file=sys.stderr)
+        return None, f"no permission to read {source_path}"
     except UnicodeDecodeError as error:
-        print(
-            f"error: {source_path} is not valid UTF-8 "
-            f"(byte 0x{error.object[error.start]:02x} at offset {error.start})",
-            file=sys.stderr,
+        return None, (
+            f"{source_path} is not valid UTF-8 "
+            f"(byte 0x{error.object[error.start]:02x} at offset {error.start})"
         )
-    return None
 
 
 def check_source(
@@ -537,6 +544,30 @@ def check_files(paths: Sequence[Path], *, audit: bool = False, slang: bool = Fal
     return EXIT_USAGE if unreadable and not failed else EXIT_PROGRAM_ERROR
 
 
+def check_files_json(paths: Sequence[Path], *, slang: bool = False) -> int:
+    """`allie check --json`: the same checks, written to stdout as one
+    JSON document for an editor or CI (allie/findings.py has the
+    fields). Exit codes as for `allie check`."""
+    from allie import findings
+
+    files: list[dict[str, object]] = []
+    failed = unreadable = 0
+    for path in paths:
+        source, problem = _read_text(path)
+        if source is None:
+            unreadable += 1
+            files.append({"file": str(path), "ok": False, "error": problem, "diagnostics": []})
+            continue
+        found = findings.check(source, slang=slang)
+        ok = not any(finding.severity == "error" for finding in found)
+        failed += not ok
+        files.append({"file": str(path), "ok": ok, "diagnostics": [f.to_json() for f in found]})
+    print(json.dumps({"version": findings.SCHEMA_VERSION, "files": files}, indent=1))
+    if not failed and not unreadable:
+        return EXIT_OK
+    return EXIT_USAGE if unreadable and not failed else EXIT_PROGRAM_ERROR
+
+
 def _audit(program: Program, source: str) -> bool:
     from allie.semantic.audit import audit
 
@@ -652,6 +683,11 @@ def build_parser() -> argparse.ArgumentParser:
         "any trading decision that changes (a look-ahead leak, shown by experiment)",
     )
     check.add_argument("--slang", action="store_true", help=_SLANG_HELP)
+    check.add_argument(
+        "--json",
+        action="store_true",
+        help="write the findings to stdout as JSON, for an editor or CI, instead of as text",
+    )
 
     repl = subparsers.add_parser(
         "repl",
@@ -686,6 +722,10 @@ def main(argv: list[str] | None = None) -> int:
             slang=args.slang,
         )
     if args.command == "check":
+        if args.json:
+            if args.audit:
+                parser.error("--json can't be combined with --audit yet")
+            return check_files_json(args.files, slang=args.slang)
         return check_files(args.files, audit=args.audit, slang=args.slang)
     if args.command == "repl":
         from allie.repl import run_repl
