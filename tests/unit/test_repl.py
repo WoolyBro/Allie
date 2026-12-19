@@ -195,10 +195,15 @@ class _Terminal:
         if self.pid == 0:  # the child: become the REPL
             os.execve(sys.executable, [sys.executable, "-m", "allie", "repl"], env)
         self.seen = b""
+        self.cursor = 0  # where the next expect() starts looking
 
     def expect(self, text: str, timeout: float = 20.0) -> None:
+        """Waits for `text` in what the REPL printed since the last match.
+        Send keys only after the prompt they're for: typed between
+        prompts, while readline isn't reading, Ctrl-D can be lost."""
+        wanted = text.encode()
         deadline = time.monotonic() + timeout
-        while text.encode() not in self.seen:
+        while self.seen.find(wanted, self.cursor) < 0:
             remaining = deadline - time.monotonic()
             assert remaining > 0, f"never saw {text!r}; saw {self.seen.decode(errors='replace')!r}"
             ready, _, _ = select.select([self.fd], [], [], remaining)
@@ -207,7 +212,9 @@ class _Terminal:
                     self.seen += os.read(self.fd, 4096)
                 except OSError:  # the REPL exited
                     break
-        assert text.encode() in self.seen, f"never saw {text!r}"
+        found = self.seen.find(wanted, self.cursor)
+        assert found >= 0, f"never saw {text!r}"
+        self.cursor = found + len(wanted)
 
     def send(self, keys: str) -> None:
         os.write(self.fd, keys.encode())
@@ -224,7 +231,7 @@ class _Terminal:
                 os.close(self.fd)
                 return os.waitstatus_to_exitcode(status)
         os.kill(self.pid, 9)
-        raise AssertionError("the REPL didn't exit")
+        raise AssertionError(f"the REPL didn't exit; saw {self.seen.decode(errors='replace')!r}")
 
 
 _TERMINAL = pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX pseudo-terminal")
@@ -247,6 +254,7 @@ def test_history_is_kept_between_sessions(tmp_path: Path) -> None:
     first.expect(">>> ")
     first.send("40 + 2\n")
     first.expect("42")
+    first.expect(">>> ")
     first.send(":quit\n")
     assert first.exit_code() == 0
     assert history.exists()
@@ -256,6 +264,7 @@ def test_history_is_kept_between_sessions(tmp_path: Path) -> None:
     # Up twice (past `:quit`), then Enter: runs `40 + 2` again.
     second.send("\x1b[A\x1b[A\n")
     second.expect("42")
+    second.expect(">>> ")
     second.send("\x04")
     assert second.exit_code() == 0
 
@@ -266,5 +275,6 @@ def test_tab_completes_a_builtin(tmp_path: Path) -> None:
     terminal.expect(">>> ")
     terminal.send("mea\t([1.0, 3.0])\n")  # `mea` + Tab is `mean`
     terminal.expect("2.0")
+    terminal.expect(">>> ")
     terminal.send("\x04")
     assert terminal.exit_code() == 0
