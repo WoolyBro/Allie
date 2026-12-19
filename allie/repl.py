@@ -1,7 +1,7 @@
 """`allie repl`: an interactive session.
 
     $ allie repl
-    allie 0.1.0 -- statements end with ';', :help for commands
+    allie 0.2.0 -- statements end with ';', :help for commands
     >>> let c = load("tests/fixtures/AAPL_sample.csv").close;
     >>> mean(SMA(c, 20))
     158.98179268292682

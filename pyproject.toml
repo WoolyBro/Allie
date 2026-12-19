@@ -1,15 +1,38 @@
 [project]
-name = "allie"
-version = "0.1.0"
-description = "A statically typed DSL for quantitative trading research, with first-class backtesting semantics."
+# The distribution is `allie-lang` (`allie` on PyPI is someone else's);
+# the package you import and the command you run are both `allie`.
+name = "allie-lang"
+dynamic = ["version"]  # from allie/__init__.py, the one place it's written
+description = "A language for testing trading strategies, where look-ahead bias and peeking at the test set are compile errors."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Ayush Mondal" }]
+keywords = ["backtesting", "trading", "quant", "compiler", "llvm", "dsl", "look-ahead bias"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Office/Business :: Financial :: Investment",
+    "Topic :: Software Development :: Compilers",
+    "Topic :: Software Development :: Interpreters",
+]
 dependencies = [
     "numpy>=1.26",
     "llvmlite>=0.44",
 ]
+
+[project.urls]
+Homepage = "https://github.com/WoolyBro/Allie"
+Documentation = "https://github.com/WoolyBro/Allie/blob/main/docs/language-reference.md"
+Changelog = "https://github.com/WoolyBro/Allie/blob/main/CHANGELOG.md"
+Issues = "https://github.com/WoolyBro/Allie/issues"
 
 [project.scripts]
 allie = "allie.cli:main"
@@ -27,27 +50,19 @@ dev = [
 ]
 
 [build-system]
-requires = ["setuptools>=68"]
+# 77: the SPDX `license = "MIT"` form above.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools]
-packages = [
-    "allie",
-    "allie.lexer",
-    "allie.parser",
-    "allie.ast",
-    "allie.semantic",
-    "allie.typechecker",
-    "allie.ir",
-    "allie.optimizer",
-    "allie.codegen",
-    "allie.runtime",
-    "allie.runtime.interpreter",
-    "allie.runtime.values",
-    "allie.runtime.errors",
-    "allie.stdlib",
-    "allie.quant",
-]
+[tool.setuptools.dynamic]
+version = { attr = "allie.__version__" }
+
+[tool.setuptools.packages.find]
+# Every package under allie/, found rather than listed, so a new one
+# can't be left out of the wheel. Only directories with an __init__.py
+# count (namespaces = false), or __pycache__ would be a package too.
+include = ["allie*"]
+namespaces = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -92,7 +107,8 @@ warn_return_any = true
 warn_unused_ignores = true
 disallow_untyped_defs = true
 no_implicit_optional = true
-exclude = ["tests/", "benchmarks/", "examples/", "playground/dist/", "playground/node_modules/"]
+# build/ and dist/: what `pip install .` and `python -m build` leave behind.
+exclude = ["tests/", "benchmarks/", "examples/", "playground/dist/", "playground/node_modules/", "build/", "dist/"]
 
 [[tool.mypy.overrides]]
 # Both interpreters' binary-op helpers assign promote_numeric's Any-typed

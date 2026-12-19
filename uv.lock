@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'win32'",
@@ -17,8 +17,7 @@ resolution-markers = [
 ]
 
 [[package]]
-name = "allie"
-version = "0.1.0"
+name = "allie-lang"
 source = { editable = "." }
 dependencies = [
     { name = "llvmlite" },
