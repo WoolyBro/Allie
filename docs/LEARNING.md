@@ -344,3 +344,90 @@ would have no signal, and the test would be judged on a strategy that
 can't trade. Using earlier bars is safe here because the look-ahead
 analysis has already proved each condition uses only bars up to the
 current one.
+
+## Phase 5: tools — `check --json`, a VS Code extension, a better REPL
+
+### What changed
+
+- **`allie check --json`** prints what the compiler finds as data
+  instead of text: for each error, which pass found it, the line and
+  column, the hint, and the notes ("the future enters here"). Programs
+  can read that; they can't reliably read error messages written for
+  people.
+- **A VS Code extension** (`editors/vscode/`). It colours Allie code, and
+  every time you save it runs `allie check --json` and underlines the
+  errors, with each note a link to the line it points at. It's about
+  100 lines of JavaScript, and CI packages it into a `.vsix` file you
+  can install.
+- **The REPL** now remembers what you typed between sessions (press the
+  up arrow), and Tab completes names. While testing it in a real
+  terminal, a bug turned up: Ctrl-D, which the help says leaves the
+  REPL, did nothing.
+
+### Why
+
+A language people use every day needs to work inside their editor. Most
+of the time, someone writing a strategy is looking at their editor, not
+a terminal, so that's where the look-ahead error should appear. JSON
+output is what makes that possible, and it isn't only for VS Code: the
+browser playground now reads the same findings, and so could a CI check
+or any other editor.
+
+### The key decision, and the alternative
+
+**The JSON is tested against the text, not just on its own.** The
+easiest mistake with two output formats is letting them drift apart: a
+new kind of error is added to the text and forgotten in the JSON. So the
+main test runs `allie check` and `allie check --json` on every example,
+every test fixture and one broken program for each kind of error, and
+requires the same exit code and the same errors at the same lines and
+columns. If they ever disagree, the test fails.
+
+**The highlighting rules are generated, not written by hand.** The
+grammar file VS Code reads is built by a script from the compiler's own
+lists of keywords, types and builtins, and a test fails if the
+committed file is out of date. It also follows the compiler's rules
+exactly: `ts` is only highlighted as a keyword in a file that starts
+with `// allie: slang`, and `weights` only inside a backtest, because
+that's the only place the parser treats them as keywords.
+
+**Rejected: a full language server** (the protocol big editors use for
+hover, go-to-definition and so on). It would work in every editor, not
+just VS Code, but it's a long-running process with its own protocol and
+a lot more code to defend. Checking on save with the existing CLI gives
+the feature people notice most, the red underline, for a tiny fraction
+of the code. The roadmap says what a language server would add.
+
+### Questions an interviewer might ask
+
+**1. "How do you test a VS Code extension without VS Code?"**
+
+The extension is split in two. `check.js` runs Allie and turns its JSON
+into plain objects, with no VS Code involved, so it's tested directly
+against the real `allie` command. `extension.js` only connects that to
+VS Code; its tests replace the `vscode` module with a small fake that
+records what the extension does. One test starts a slow check, then a
+fast one, and checks the slow, out-of-date result doesn't overwrite the
+newer one. That test was confirmed to fail if the line that prevents it
+is deleted. The colouring is tested with `vscode-textmate`, the same
+tokenizer VS Code itself uses. What isn't tested is clicking around in
+a real VS Code window; the README says so.
+
+**2. "Why did Ctrl-D not work, and why did no test catch it?"**
+
+In a terminal, Python's `input()` returns `""` for an empty line, and
+raises `EOFError` for Ctrl-D. The code turned `EOFError` into `""` as
+well, then skipped empty lines, so Ctrl-D just showed another prompt.
+The tests fed the REPL text from a file, where reaching the end of the
+file works differently, so they never pressed Ctrl-D. The new tests run
+the REPL in a pseudo-terminal, a fake terminal the test controls, and
+send the actual keys: Ctrl-D, the up arrow, Tab.
+
+**3. "Why does the JSON have a version number?"**
+
+The extension and Allie are installed separately, so a user can have a
+new extension with an old Allie, or the other way round. If the JSON's
+shape changes, the version changes, and the extension says plainly
+"update the one that's older", instead of showing confusing errors or
+nothing at all. A test checks that the version the extension expects
+and the version Allie writes are the same number.

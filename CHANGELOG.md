@@ -46,6 +46,18 @@ ways that break existing programs; each one is listed under **Changed**.
   `snooping_demo.qs`, on synthetic data from
   `scripts/make_synthetic_data.py`; all in the playground too.
 - `backtest S on X;` with no `from ... to ...` runs on every bar.
+- `allie check --json`: every static check's findings as one JSON
+  document (kind, position, hint, notes), for editors and CI. It reports
+  the same errors at the same places as `allie check`, tested on every
+  example.
+- `editors/vscode`: a VS Code extension. Highlighting generated from the
+  compiler's own tables (slang only after the pragma, contextual words
+  only in their statements), and `allie check --json` on open and save,
+  with notes as links. Tested against the real CLI and VS Code's own
+  tokenizer; CI packages the `.vsix`.
+- The REPL keeps its history between sessions (`~/.allie_history`, or
+  `ALLIE_HISTORY`) and completes keywords, builtins and the session's
+  names with Tab.
 - `--slang` on `allie run`, `allie check`, `allie repl` and `main.py`.
 - A hint when a slang word is used as a keyword with slang off, naming
   both fixes.
@@ -77,6 +89,10 @@ ways that break existing programs; each one is listed under **Changed**.
 ### Fixed
 
 - The README's clone instructions named an old directory (`cd Lang`).
+- Ctrl-D in the REPL was ignored in a terminal, though `:help` said it
+  leaves: it read the same as pressing Enter on an empty line.
+- A strategy with two parameters gave a second, bogus "unmatched '}'"
+  error after the real one.
 
 ## [0.1.0] - 2026-10-22
 

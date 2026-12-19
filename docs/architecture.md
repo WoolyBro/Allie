@@ -491,7 +491,7 @@ Both interpreters raise `AllieValueError` here, and now so does the JIT.
 ```
 allie run FILE|- [--backend tree|ir|llvm] [--verify] [--no-optimize] [--trace] [--time]
                  [--debug-tokens] [--debug-ast] [--debug-ir]
-allie check FILE...
+allie check [--audit | --json] FILE...
 allie repl
 allie --version
 python main.py FILE ...        # allie run --backend llvm
@@ -507,6 +507,16 @@ output, exit code *and* the error that ended the run across all three
 backends. `--trace` prints each statement as it runs; `--time` prints
 front end, lowering, LLVM code generation and run separately. LLVM is
 imported only for the llvm backend.
+
+`check --json` (`allie/findings.py`) runs the same passes in the same
+order and writes what they find as one JSON document: per file, each
+error's kind (`lexical`, `syntax`, `scope`, `type`, `look-ahead`,
+`data-snooping`), position, hint and notes. A test runs it beside the
+text output on every example and fixture and requires the same errors
+at the same places. The playground's underlines and the VS Code
+extension (`editors/vscode/`) both read it, so there's one definition
+of "where the errors are". The extension's grammar is generated from
+the compiler's keyword, type and builtin tables (`build_grammar.py`).
 
 Exit codes: 0 success, 1 the program has an error, 2 usage (bad
 arguments, an unreadable file), 3 `--verify` disagreement, 70 an

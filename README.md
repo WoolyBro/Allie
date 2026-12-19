@@ -156,7 +156,8 @@ allie run examples/blended.qs --verify
 
 allie check examples/*.qs                        # every static check, nothing run
 allie check --audit examples/cheat_demo.qs       # ...plus look-ahead, by experiment
-allie repl                                       # an interactive session
+allie check --json examples/*.qs                 # the same findings, as JSON, for tools
+allie repl                                       # interactive: history, Tab completion, :type
 echo 'print(6 * 7);' | allie run -               # a program from stdin
 
 # Seeing inside (independent, combinable)
@@ -175,6 +176,13 @@ AllieValueError: modulo by zero. Line 3, Column 9
 
 Exit codes: 0 success, 1 the program has an error, 2 a usage error, 3 the
 backends disagreed under `--verify`, 70 an internal compiler error.
+
+**In an editor:** [`editors/vscode`](editors/vscode/README.md) is a VS
+Code extension that highlights Allie and underlines what `allie check`
+finds each time you save, look-ahead and data-snooping errors included,
+with each note ("the future enters here") a link to its line. Download
+the `.vsix` from the latest run of the *VS Code extension* workflow,
+then *Extensions → … → Install from VSIX*.
 
 There are **three independent execution backends**, and they're
 cross-validated against each other on every test program — same source,

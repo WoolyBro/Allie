@@ -334,3 +334,16 @@ Verified clean without changes: stdlib functions registered once and never speci
 - **Per-asset results as values** (`r.assets`), not only in the printed table; and the walk-forward report as a value rather than printed.
 - **Date-based ranges** (`from "2022-01-01"`), and a split at a date.
 - **The look-ahead audit for fractional splits and walk-forward folds**: their windows move with the bar count, so those test-set backtests aren't compared; a split at a bar index is.
+
+## v0.2 — Tooling: `check --json`, VS Code, the REPL (done)
+
+- [x] `allie check --json`, tested to report exactly what `allie check` prints
+- [x] A VS Code extension: generated grammar, errors on open and save, a `.vsix` from CI
+- [x] REPL: history between sessions, Tab completion; Ctrl-D fixed
+
+### Left for later
+
+- **Checking as you type**, not only on save: `allie check --json -` already reads stdin, so the extension could send the unsaved buffer.
+- **A language server** (hover types, go to definition): `:type` in the REPL and the checker's annotations are most of what hover needs.
+- **`--json` with `--audit`**: the audit's report is text only.
+- **Publishing the extension** to the VS Code Marketplace and Open VSX: needs a publisher account (not created).
