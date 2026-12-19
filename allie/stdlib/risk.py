@@ -35,7 +35,7 @@ def _finite_returns(returns: SeriesValue, fn_name: str, at_least: int) -> np.nda
     data = returns.data
     if len(data) == 0:
         raise AllieValueError(f"{fn_name}: series must not be empty")
-    values = data[np.isfinite(data)]
+    values: np.ndarray = data[np.isfinite(data)]
     if len(values) < at_least:
         raise AllieValueError(
             f"{fn_name}: needs at least {at_least} finite returns, got {len(values)}"

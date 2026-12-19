@@ -41,7 +41,7 @@ def present(series: SeriesValue, fn_name: str, at_least: int = 1) -> np.ndarray:
     data = series.data
     if len(data) == 0:
         raise AllieValueError(f"{fn_name}: series must not be empty")
-    values = data[~np.isnan(data)]
+    values: np.ndarray = data[~np.isnan(data)]
     _require(fn_name, len(values), at_least, len(data))
     return values
 
