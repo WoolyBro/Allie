@@ -24,15 +24,14 @@ the backtest lowering emits) cross into JIT code as *boxed handles* --
 `id()` of a live Python object (see `allie.codegen.runtime_bridge`) --
 so their numeric value is a memory address that changes every run.
 
-`_normalize` replaces any integer literal at or above
-`_HANDLE_THRESHOLD` with `<handle>`. That threshold is a documented
-heuristic, not a guarantee: it assumes a program's own integer literals
-stay below 2**32 while CPython object addresses sit far above it. Every
-golden program here holds to that by construction. A future golden
-program using a genuinely huge integer literal would have it normalized
-too -- losing a little precision in the snapshot, never producing a
-false pass, since the surrounding instruction structure is still
-compared exactly.
+`_normalize` replaces exactly the handles the lowering registered
+(`runtime_bridge.box` records every one) with `<handle>`, and leaves
+every other number alone. It used to replace any integer at or above
+2**32, on the theory that object addresses always sit above it. They
+don't: on Linux, CPython 3.12 keeps some objects (one-character
+strings, for one) inside the interpreter binary, which can load below
+4 GiB, so one handle escaped and the snapshot failed on CI while
+passing on macOS.
 
 Regenerate after an intentional lowering change -- and read the diff
 before committing it, since that's the entire point of these files:
@@ -48,6 +47,7 @@ from pathlib import Path
 import pytest
 
 import allie.stdlib as stdlib
+from allie.codegen import runtime_bridge
 from allie.codegen.llvm_lowering import LLVMLowering
 from allie.ir.lowering import lower_program
 from allie.lexer.lexer import Lexer
@@ -60,15 +60,12 @@ _PROGRAM_DIR = _HERE / "programs"
 _SNAPSHOT_DIR = _HERE / "snapshots"
 _CSV = _HERE.parent / "fixtures" / "AAPL_sample.csv"
 
-# CPython object addresses sit far above this; program integer literals
-# sit far below. See this module's docstring.
-_HANDLE_THRESHOLD = 2**32
-_INT_LITERAL = re.compile(r"\b(\d{6,})\b")
+_INT_LITERAL = re.compile(r"\b(\d+)\b")
 
 
-def _normalize(text: str) -> str:
+def _normalize(text: str, handles: frozenset[int] = frozenset()) -> str:
     def replace(match: re.Match[str]) -> str:
-        return "<handle>" if int(match.group(1)) >= _HANDLE_THRESHOLD else match.group(1)
+        return "<handle>" if int(match.group(1)) in handles else match.group(1)
 
     # The fixture path is absolute (see `_load_source`), so leaving it in
     # would bake this machine's home directory into the snapshot and
@@ -118,13 +115,18 @@ def _dump_ir_and_llvm(source: str) -> tuple[str, str]:
         ir_lines.append(f"=== FUNCTION {name}({', '.join(params)}) ===")
         ir_lines += [str(instr) for instr in prog.instructions]
 
+    runtime_bridge.clear_registry()
     lowering = LLVMLowering(functions, function_info)
     lowering.declare_user_functions()
     for name in sorted(function_info):
         lowering.lower_function(name)
     lowering.lower_main(main_program, register_types)
 
-    return _normalize("\n".join(ir_lines) + "\n"), _normalize(str(lowering.module))
+    llvm = str(lowering.module)
+    # Every handle the lowering emitted, read from the registry box() fills.
+    handles = frozenset(runtime_bridge._BOXED)
+    runtime_bridge.clear_registry()
+    return _normalize("\n".join(ir_lines) + "\n"), _normalize(llvm, handles)
 
 
 @pytest.mark.parametrize("path", _program_paths(), ids=lambda p: p.stem)
