@@ -16,6 +16,13 @@ cut off and showing which decisions change.
 *A real run of `allie check --audit examples/cheat_demo.qs`, regenerated
 by [`scripts/record_demo.py`](scripts/record_demo.py).*
 
+**On real data**, the cost of this bug is easy to see. A tutorial-style
+pandas backtest that decides at a day's close and earns that same day's
+return reports an average Sharpe ratio of 3.70 across ten large US stocks
+from 2013 to 2018. Done honestly, the same rule scores 0.47 — below the
+0.85 of simply holding the stocks. The [case study](docs/case-study.md)
+has every number, and the Allie version that refuses to compile.
+
 Two more things it checks for you:
 
 - **Luck.** Try twenty versions of a strategy and the best one will look

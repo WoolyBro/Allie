@@ -111,3 +111,9 @@ warn_return_any = false
 # llvmlite ships no type stubs / py.typed marker.
 module = "llvmlite.*"
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# pandas, a dev dependency (the tests' oracle, the case study's tutorial
+# backtests), ships no type stubs either; they're a separate package.
+module = "pandas.*"
+ignore_missing_imports = true

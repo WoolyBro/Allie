@@ -101,7 +101,11 @@ win both ways; this one doesn't yet.
 their time in the same numpy code, so the native run equals the
 interpreters' and code generation is pure overhead. The remaining gap to
 pandas is mostly the loader: `load_10k` alone is ~11 ms for Allie against
-~3.5 ms for pandas, whose CSV parser is C. Allie's case on this family
+~3.5 ms for pandas, whose CSV parser is C. On real files it's closer: the
+case study's ten five-year files (12,590 bars) take 16.0 ms with `load()`
+against 7.7 ms with `read_csv`, 2.1x, on one machine
+([`docs/case-study.md`](../docs/case-study.md)); `load()` also validates
+every date and cell and applies split adjustment. Allie's case on this family
 is the LOC columns — the backtest is 10 lines against 18 — and what the
 language checks that pandas doesn't (look-ahead, missing data, costs).
 
