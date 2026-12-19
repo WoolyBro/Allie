@@ -54,12 +54,8 @@ testpaths = ["tests"]
 addopts = "-ra"
 
 [tool.coverage.run]
-# Phase 8.1 listed `--cov=qscript --cov=runtime --cov=stdlib --cov=quant`.
-# Those were four top-level packages in an earlier layout; this repo
-# flattened them all under `allie/` (see ROADMAP's rename entries), so
-# one source root covers exactly the same code -- including
-# `allie/quant/backtest_engine.py`, which the spec called out as needing
-# the same discipline as everything else.
+# One source root covers the whole package, the backtest engine
+# included: everything is held to the same coverage floor.
 source = ["allie"]
 
 [tool.coverage.report]

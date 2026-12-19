@@ -1,20 +1,43 @@
 # Allie
 
-Allie is a statically typed programming language that compiles through a
-custom IR to LLVM and JIT-executes. It's two languages merged into one:
-a general-purpose core (functions, `for`/`while`, `break`/`continue`,
-recursion) and a quantitative-finance DSL (`Series` types, a numpy-backed
-indicator library, and first-class `strategy`/`when`/`backtest`
-constructs). Neither half special-cases the other — they compose because
-they lower to the same IR. It also accepts a second spelling for every
-control-flow keyword (`ts` for `let`, `Ahhh` for `while`), which is a
-joke, but a joke implemented as one lookup table rather than a hack.
+**Allie is a programming language for testing trading strategies, and it
+refuses to run a test that cheats.**
 
-Three things it does that a backtesting *library* structurally cannot:
+A backtest that peeks at tomorrow's price is like a student who has seen
+the exam answers: the score looks brilliant and means nothing. Most
+backtesting tools print that score anyway. Allie checks the program
+before it runs. If any trading decision could depend on information from
+the future, the program is rejected, with the exact line where the future
+gets in. And `--audit` proves it, by re-running the test with the future
+cut off and showing which decisions change.
 
-- **Look-ahead bias is a compile error.** A strategy whose decisions
-  depend on future data fails to compile, and `allie check --audit`
-  confirms it by experiment. See below.
+![allie check --audit catching a strategy that peeks one day ahead](docs/media/cheat_demo.svg)
+
+*A real run of `allie check --audit examples/cheat_demo.qs`, regenerated
+by [`scripts/record_demo.py`](scripts/record_demo.py).*
+
+Two more things it checks for you:
+
+- **Luck.** Try twenty versions of a strategy and the best one will look
+  good even if all twenty are noise. Allie tells you how likely the
+  winner's result is to be real, once you count the twenty tries.
+- **Itself.** Allie can run every program three independent ways — two
+  interpreters and a compiler to machine code — and refuses to report a
+  result they disagree on.
+
+## For engineers
+
+Allie is statically typed, compiles through its own IR to LLVM, and
+JIT-executes. It has a general-purpose core (functions, `for`/`while`,
+`break`/`continue`, recursion) and a quantitative-finance DSL (`Series`
+types, a numpy-backed indicator library, first-class
+`strategy`/`when`/`backtest`). Neither half special-cases the other: they
+compose because they lower to the same IR. Three things it does that a
+backtesting *library* structurally cannot:
+
+- **Look-ahead bias is a compile error.** A taint analysis rejects any
+  decision that could see a later bar, and `allie check --audit` confirms
+  it by experiment. See below.
 - **"Is it real, or the best of many tries?" is built in.** A backtest's
   timing is tested against its own positions shifted in time, a sweep's
   winner has its Sharpe deflated for being the winner, and Holm and
@@ -95,7 +118,7 @@ Requires Python 3.11+. [`uv`](https://docs.astral.sh/uv/) handles the
 rest.
 
 ```bash
-git clone <this-repo> && cd Lang
+git clone https://github.com/WoolyBro/Allie.git && cd Allie
 make install          # uv sync --group dev
 make test             # 1284 tests
 make check            # what CI runs: lint, formatting, types, tests with coverage
@@ -300,7 +323,7 @@ a train/test split in 50 lines.
 ```
  source (.qs)
      │
-     ▼  allie/lexer          tokens, with slang aliases resolved here and nowhere else
+     ▼  allie/lexer          tokens; opt-in slang spellings resolved here, nowhere else
   Lexer
      │
      ▼  allie/parser         recursive descent → dataclass AST
