@@ -432,6 +432,7 @@ a train/test split in 50 lines.
 | [`docs/language-reference.md`](docs/language-reference.md) | every type, assignability table, every stdlib function, every keyword |
 | [`docs/grammar.md`](docs/grammar.md) | the full EBNF |
 | [`docs/architecture.md`](docs/architecture.md) | per-stage design decisions, including what each stage deliberately does *not* do |
+| [`docs/design-notes.md`](docs/design-notes.md) | each stage in one page: what it does, a real input and output, its hardest bug or decision |
 | [`docs/keywords.md`](docs/keywords.md) | generated from `KEYWORD_ALIASES` — never hand-edited |
 | [`benchmarks/README.md`](benchmarks/README.md) | methodology and an honest reading of the numbers |
 | [`docs/case-study.md`](docs/case-study.md) | the look-ahead bug on ten real stocks, with every number |

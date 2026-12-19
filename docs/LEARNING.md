@@ -517,3 +517,82 @@ If it matches, everything is built and tested, but with a required
 reviewer on the `pypi` environment, nothing is uploaded until Ayush
 clicks Approve. That's the last chance to stop, because PyPI never lets
 the same version be uploaded twice.
+
+## Phase 7: design notes, and checking everything again
+
+### What changed
+
+- **`docs/design-notes.md`**: one short section per stage of the
+  pipeline (lexer to LLVM, plus the backtest engine and the audit),
+  each with what it does, a real input and output copied from a run,
+  and the hardest bug or decision in it. It's the page to read before
+  an interview.
+- **Everything re-run** on the finished 0.2 code:
+  - `make check`: 1,572 tests passing, 96.78% coverage;
+  - every example with `--verify`: ten agree on all three backends, and
+    the two that are meant to fail do, with the intended errors;
+  - `make case-study`: every number reproduced exactly; only the date
+    and one file-loading time changed;
+  - the playground's browser tests: passing;
+  - `make bench`: see below.
+
+### Why
+
+A claim in a README is only as good as the last time it was checked.
+Seven phases of changes touched almost every stage, so every
+user-facing claim had to be checked again on the final code, not
+assumed to still hold.
+
+### The key decision, and the alternative
+
+**The benchmark rerun was not committed.** Every time in it was about
+twice the committed run's, including the plain pandas baseline, which
+runs no Allie code at all. Something that slows down code Allie doesn't
+touch can't be Allie. The cause was the laptop: on battery, with Low
+Power Mode on, which slows the processor. The comparisons between the
+numbers (how much faster the JIT is than the interpreter, how much
+slower than pandas) came out the same within their error bars.
+Replacing the committed results with a run on a slowed-down processor
+would make every absolute time in the docs look twice as bad for a
+reason that has nothing to do with the code. So the committed results
+stay, and this section reports the rerun as it came out.
+
+**Rejected: committing it anyway, or quietly re-running until it
+looked good.** Committing it would mislead in one direction; re-running
+until the numbers came back and saying nothing would mislead in the
+other. The rule is to report what happened: here, the rerun, its cause
+and the fact that the ratios held. Re-running `make bench` plugged in,
+with Low Power Mode off, is the fair way to refresh the absolute
+numbers.
+
+### Questions an interviewer might ask
+
+**1. "Your benchmark got twice as slow. How do you know it wasn't your
+code?"**
+
+Because the baseline slowed down by the same amount. The benchmark
+times the same task three ways: Allie, hand-written Python, and Allie's
+JIT. The hand-written pandas version doesn't run any Allie code, and
+it went from 3.4 to 7.0 ms on the same file. When the control group
+changes as much as the experiment, the cause is something they share,
+here the processor. The ratios between them, which is what the claims
+are about, didn't move outside their confidence intervals.
+
+**2. "What was the hardest bug in the whole project?"**
+
+A good answer picks one and explains how it was found, not just what it
+was. For example: dead-code elimination deleted `1 / 0` when its result
+was unused, so two backends finished normally while the third reported
+division by zero. No single backend looked wrong on its own; it was
+only caught because `--verify` runs all three and compares them. The
+lesson: an optimization must never remove something the program can
+observe, and an error is observable.
+
+**3. "If you had another month, what would you do?"**
+
+Three things, in order of how much a user would notice them: check
+files as you type in VS Code, not only on save (the CLI already reads
+from stdin, so this is mostly plumbing); rolling walk-forward and stops
+inside portfolios, the two research features people would ask for
+first; and a faster `load()`, which is most of why Allie is slower than
+pandas on real workloads.

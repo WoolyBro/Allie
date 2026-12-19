@@ -23,11 +23,14 @@ match.
 
 ## One-time setup (Ayush)
 
-1. **Make the repository public** on GitHub, if it isn't: PyPI's page
-   links to its files, and the README's demo image is served from it.
-2. **A PyPI account** at <https://pypi.org/account/register/>, with
+The repository is already public, which this needs: PyPI's page links
+to its files, and the README's demo image is served from it. Merge the
+0.2 work into `main` before the first release, so those files exist
+there.
+
+1. **A PyPI account** at <https://pypi.org/account/register/>, with
    two-factor authentication on (PyPI requires it to publish).
-3. **A pending publisher.** At
+2. **A pending publisher.** At
    <https://pypi.org/manage/account/publishing/>, under *Add a new
    pending publisher*, choose GitHub and enter:
 
@@ -41,13 +44,13 @@ match.
 
    "Pending" because the project doesn't exist yet; the first upload
    creates it, owned by your account.
-4. **The `pypi` environment** on GitHub: the repository's *Settings →
+3. **The `pypi` environment** on GitHub: the repository's *Settings →
    Environments → New environment*, named `pypi`. Under *Deployment
    protection rules*, tick *Required reviewers* and add yourself: then
    a pushed tag builds and tests everything, but nothing reaches PyPI
    until you click *Approve* on the run.
 
-Optional, to rehearse first: do steps 3 and 4 on
+Optional, to rehearse first: do steps 2 and 3 on
 <https://test.pypi.org> with an environment named `testpypi`, and add
 `with: repository-url: https://test.pypi.org/legacy/` to the publish
 step on a branch.
