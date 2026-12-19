@@ -1,0 +1,42 @@
+name: Playground
+
+# Builds the browser playground and runs its Playwright smoke tests on
+# every change that could break it. Deploying is a separate, manual
+# workflow (playground-deploy.yml).
+on:
+  push:
+    paths: ["playground/**", "allie/**", "examples/**", "tests/fixtures/**", ".github/workflows/playground.yml"]
+  pull_request:
+    paths: ["playground/**", "allie/**", "examples/**", "tests/fixtures/**", ".github/workflows/playground.yml"]
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: playground/package-lock.json
+
+      - name: Install (exact versions from package-lock.json)
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+
+      # The page loads Pyodide from jsDelivr, so this needs the network.
+      - name: Smoke test
+        run: npm test
