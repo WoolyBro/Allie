@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Allie Playground</title>
+  <meta name="description" content="Try Allie in your browser: a language for testing trading strategies that refuses to run a test that cheats.">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Allie <span>playground</span></h1>
+    <p class="tagline">A language for testing trading strategies that refuses to run a test that cheats.
+      Pick an example, press <b>Run</b>, then try <b>cheat_demo</b>.</p>
+  </header>
+
+  <div class="toolbar" role="toolbar" aria-label="Program">
+    <label>Example
+      <select id="example" disabled></select>
+    </label>
+    <label>Engine
+      <select id="backend" disabled>
+        <option value="tree">tree interpreter</option>
+        <option value="ir">IR interpreter</option>
+      </select>
+    </label>
+    <button id="run" disabled title="allie run (Ctrl/Cmd+Enter)">Run</button>
+    <button id="check" disabled title="allie check: every static check, nothing run">Check</button>
+    <button id="audit" disabled title="allie check --audit: rerun with the data cut after every bar">Audit</button>
+    <button id="share" disabled title="Copy a link to this program">Share</button>
+  </div>
+
+  <p id="status" role="status">Starting Python in your browser — about 10&nbsp;MB the first time…</p>
+
+  <main>
+    <section class="editor-pane" aria-label="Program">
+      <div id="editor"></div>
+    </section>
+    <section class="output-pane" aria-label="Output">
+      <div id="charts"></div>
+      <pre id="output" aria-live="polite"></pre>
+    </section>
+  </main>
+
+  <footer>
+    Runs entirely in your browser with <a href="https://pyodide.org">Pyodide</a>; the
+    examples use a synthetic 60-day price file. The third engine, the LLVM compiler, needs
+    a native install: <a href="https://github.com/WoolyBro/Allie">github.com/WoolyBro/Allie</a>.
+  </footer>
+</body>
+</html>

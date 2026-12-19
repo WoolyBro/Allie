@@ -1,4 +1,4 @@
-.PHONY: help install test cov lint format typecheck check demo recording case-study bench bench-quick bench-compare regen-fixtures regen-golden clean
+.PHONY: help install test cov lint format typecheck check demo recording case-study playground playground-test bench bench-quick bench-compare regen-fixtures regen-golden clean
 
 PY := uv run
 
@@ -13,6 +13,8 @@ help:
 	@echo "make demo            the 60-second demo, one beat per Enter (docs/demo-script.md)"
 	@echo "make recording       regenerate the README's terminal recording (docs/media/)"
 	@echo "make case-study      regenerate docs/case-study.md from data/ (scripts/fetch_data.py first)"
+	@echo "make playground      build the browser playground into playground/dist (npm needed)"
+	@echo "make playground-test the playground's Playwright smoke tests (needs the network)"
 	@echo "make bench           regenerate benchmarks/results.{md,csv,json} from a clean run"
 	@echo "make bench-quick     3-trial smoke run, prints to stdout, writes nothing"
 	@echo "make bench-compare   new run vs the committed results.json (same machine only)"
@@ -40,6 +42,12 @@ typecheck:
 	$(PY) mypy .
 
 check: lint typecheck cov
+
+playground:
+	cd playground && npm ci && npm run build
+
+playground-test: playground
+	cd playground && npm test
 
 case-study:
 	$(PY) python scripts/case_study.py

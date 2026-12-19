@@ -1,0 +1,20 @@
+{
+  "name": "allie-playground",
+  "private": true,
+  "description": "Allie in the browser: the tree and IR interpreters on Pyodide.",
+  "type": "module",
+  "scripts": {
+    "build": "python3 build.py && esbuild src/app.js --bundle --format=esm --minify --target=es2022 --outfile=dist/app.js",
+    "serve": "python3 -m http.server 4173 --bind 127.0.0.1 --directory dist",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@codemirror/language": "6.13.1",
+    "@codemirror/lint": "6.9.8",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.2",
+    "@playwright/test": "1.65.1",
+    "codemirror": "6.0.2",
+    "esbuild": "0.28.2"
+  }
+}

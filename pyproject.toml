@@ -92,7 +92,7 @@ warn_return_any = true
 warn_unused_ignores = true
 disallow_untyped_defs = true
 no_implicit_optional = true
-exclude = ["tests/", "benchmarks/", "examples/"]
+exclude = ["tests/", "benchmarks/", "examples/", "playground/dist/", "playground/node_modules/"]
 
 [[tool.mypy.overrides]]
 # Both interpreters' binary-op helpers assign promote_numeric's Any-typed

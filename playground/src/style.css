@@ -1,0 +1,107 @@
+:root {
+  --bg: #ffffff;
+  --panel: #f6f8fa;
+  --text: #1f2328;
+  --muted: #59636e;
+  --border: #d1d9e0;
+  --accent: #0969da;
+  --error: #cf222e;
+  --note: #0550ae;
+  --help: #1a7f37;
+  --line: #0969da;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --panel: #151b23;
+    --text: #e6edf3;
+    --muted: #9198a1;
+    --border: #3d444d;
+    --accent: #4493f8;
+    --error: #ff7b72;
+    --note: #79c0ff;
+    --help: #7ee787;
+    --line: #4493f8;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 0 16px 24px;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+header h1 { margin: 16px 0 0; font-size: 1.5rem; }
+header h1 span { color: var(--muted); font-weight: 400; }
+.tagline { margin: 4px 0 12px; color: var(--muted); }
+
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.toolbar label { display: flex; flex-direction: column; font-size: 0.8rem; color: var(--muted); }
+
+select, button {
+  font: inherit;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+}
+button { cursor: pointer; }
+button#run { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:disabled, select:disabled { opacity: 0.5; cursor: progress; }
+
+#status { margin: 10px 0; color: var(--muted); min-height: 1.5em; }
+
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.editor-pane, .output-pane {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  min-height: 60vh;
+  overflow: hidden;
+}
+
+#editor, #editor .cm-editor { height: 100%; min-height: 60vh; }
+#editor .cm-editor { font-size: 13px; }
+
+.output-pane { display: flex; flex-direction: column; }
+
+#output {
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  flex: 1;
+  font: 12.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre;
+}
+#output .error { color: var(--error); font-weight: 600; }
+#output .note { color: var(--note); }
+#output .help { color: var(--help); }
+
+#charts:empty { display: none; }
+#charts { padding: 12px 12px 0; display: grid; gap: 12px; }
+.chart h2 { margin: 0 0 4px; font-size: 0.85rem; font-weight: 600; }
+.chart p { margin: 0; font-size: 0.8rem; color: var(--muted); }
+.chart svg { width: 100%; height: 120px; display: block; }
+.chart polyline { fill: none; stroke: var(--line); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.chart line { stroke: var(--border); stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+
+footer { margin-top: 16px; font-size: 0.8rem; color: var(--muted); }
+a { color: var(--accent); }
+
+@media (max-width: 820px) {
+  main { grid-template-columns: minmax(0, 1fr); }
+  .editor-pane, #editor, #editor .cm-editor { min-height: 45vh; }
+  .output-pane { min-height: 30vh; }
+}
