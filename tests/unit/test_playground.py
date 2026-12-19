@@ -20,7 +20,19 @@ from types import ModuleType
 import pytest
 
 _ROOT = Path(__file__).resolve().parents[2]
-_FIXTURE = _ROOT / "tests" / "fixtures" / "AAPL_sample.csv"
+_DATA = (
+    "tests/fixtures/AAPL_sample.csv",
+    "examples/data/ACME.csv",
+    "examples/data/BOLT.csv",
+    "examples/data/CORE.csv",
+)
+
+
+def _lay_out(directory: Path) -> None:
+    """The data files, at the paths the browser writes them to."""
+    for relative in _DATA:
+        (directory / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(_ROOT / relative, directory / relative)
 
 
 def _module(name: str, path: Path) -> ModuleType:
@@ -35,10 +47,22 @@ def _module(name: str, path: Path) -> ModuleType:
 @pytest.fixture
 def bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     """The bridge in a working directory laid out like the browser's."""
-    (tmp_path / "tests" / "fixtures").mkdir(parents=True)
-    shutil.copy(_FIXTURE, tmp_path / "tests" / "fixtures")
+    _lay_out(tmp_path)
     monkeypatch.chdir(tmp_path)
     return _module("bridge", _ROOT / "playground" / "src" / "bridge.py")
+
+
+_EXAMPLES = (
+    "hello_world",
+    "blended",
+    "cheat_demo",
+    "rigor",
+    "risk",
+    "portfolio",
+    "split",
+    "walk_forward",
+    "snooping_demo",
+)
 
 
 def _example(name: str) -> str:
@@ -98,15 +122,14 @@ def test_missing_numbers_are_json_null_not_nan(bridge: ModuleType) -> None:
 
 def test_the_bridge_needs_no_llvmlite(tmp_path: Path) -> None:
     """The browser has no llvmlite. Block it and run every example."""
-    (tmp_path / "tests" / "fixtures").mkdir(parents=True)
-    shutil.copy(_FIXTURE, tmp_path / "tests" / "fixtures")
+    _lay_out(tmp_path)
     script = (
         "import sys, json\n"
         "sys.modules['llvmlite'] = None\n"  # any import of it now fails
         f"sys.path.insert(0, {str(_ROOT)!r})\n"
         f"exec(open({str(_ROOT / 'playground' / 'src' / 'bridge.py')!r}).read())\n"
         "codes = {}\n"
-        "for name in ['hello_world', 'blended', 'cheat_demo', 'rigor', 'risk']:\n"
+        f"for name in {list(_EXAMPLES)!r}:\n"
         f"    source = open({str(_ROOT / 'examples')!r} + '/' + name + '.qs').read()\n"
         "    codes[name] = json.loads(run(source, 'run', 'ir'))['exit']\n"
         "print(json.dumps(codes))\n"
@@ -117,6 +140,7 @@ def test_the_bridge_needs_no_llvmlite(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
         "hello_world": 0, "blended": 0, "cheat_demo": 1, "rigor": 0, "risk": 0,
+        "portfolio": 0, "split": 0, "walk_forward": 0, "snooping_demo": 1,
     }  # fmt: skip
 
 
@@ -132,5 +156,7 @@ def test_the_build_ships_allie_without_codegen(tmp_path: Path) -> None:
     assert {"SMA", "deflated_sharpe", "load"} <= set(words["builtins"])
     assert {"Series", "Float", "PriceSeries"} <= set(words["types"])
     examples = json.loads((dist / "examples.json").read_text(encoding="utf-8"))
-    assert list(examples) == ["hello_world", "blended", "cheat_demo", "rigor", "risk"]
-    assert (dist / "data" / "AAPL_sample.csv").read_bytes() == _FIXTURE.read_bytes()
+    assert list(examples) == list(_EXAMPLES)
+    assert json.loads((dist / "data.json").read_text(encoding="utf-8")) == list(_DATA)
+    for relative in _DATA:
+        assert (dist / "data" / relative).read_bytes() == (_ROOT / relative).read_bytes()

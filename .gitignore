@@ -53,7 +53,7 @@ benchmarks/data/
 
 # Market data fetched by scripts/fetch_data.py. Never committed: none of
 # its sources licenses redistribution.
-data/
+/data/
 
 # The playground's build output and npm packages.
 playground/node_modules/

@@ -54,15 +54,18 @@ async function boot() {
   status("Loading numpy…");
   await pyodide.loadPackage("numpy");
   status("Loading Allie…");
-  const [allieZip, fixture, bridge] = await Promise.all([
+  const [allieZip, paths, bridge] = await Promise.all([
     fetch("allie.zip").then((r) => r.arrayBuffer()),
-    fetch("data/AAPL_sample.csv").then((r) => r.text()),
+    fetch("data.json").then((r) => r.json()),
     fetch("bridge.py").then((r) => r.text()),
   ]);
+  const files = await Promise.all(paths.map((p) => fetch(`data/${p}`).then((r) => r.text())));
   pyodide.unpackArchive(allieZip, "zip", { extractDir: HOME });
-  // The examples load this path, relative to the working directory.
-  pyodide.FS.mkdirTree(`${HOME}/tests/fixtures`);
-  pyodide.FS.writeFile(`${HOME}/tests/fixtures/AAPL_sample.csv`, fixture);
+  // The examples load these paths, relative to the working directory.
+  paths.forEach((path, i) => {
+    pyodide.FS.mkdirTree(`${HOME}/${path.split("/").slice(0, -1).join("/")}`);
+    pyodide.FS.writeFile(`${HOME}/${path}`, files[i]);
+  });
   pyodide.runPython(`import os, sys\nos.chdir("${HOME}")\nsys.path.insert(0, "${HOME}")`);
   pyodide.runPython(bridge);
   runAllie = pyodide.globals.get("run");

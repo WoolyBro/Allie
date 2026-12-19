@@ -11,8 +11,9 @@ Standard library only, so it runs with any Python 3.11+. It writes:
 - `examples.json`: the example programs the picker offers.
 - `words.json`: keywords, type names and builtins, for highlighting,
   read from the compiler's own tables so the editor can't fall behind.
-- `data/AAPL_sample.csv`: the synthetic 60-bar fixture every example
-  loads, so they run without fetching market data.
+- `data/...` and `data.json`: the synthetic price files the examples
+  load (the 60-bar fixture and examples/data/), at their repo paths, and
+  the list of them -- so they run without fetching market data.
 - the static files from src/: index.html, style.css, bridge.py.
 """
 
@@ -28,9 +29,25 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 DIST = HERE / "dist"
-EXAMPLES = ("hello_world", "blended", "cheat_demo", "rigor", "risk")
+EXAMPLES = (
+    "hello_world",
+    "blended",
+    "cheat_demo",
+    "rigor",
+    "risk",
+    "portfolio",
+    "split",
+    "walk_forward",
+    "snooping_demo",
+)
 STATIC = ("index.html", "style.css", "bridge.py")
-FIXTURE = ROOT / "tests" / "fixtures" / "AAPL_sample.csv"
+# Repo-relative, as the examples' load(...) calls name them. All synthetic.
+DATA = (
+    "tests/fixtures/AAPL_sample.csv",
+    "examples/data/ACME.csv",
+    "examples/data/BOLT.csv",
+    "examples/data/CORE.csv",
+)
 
 sys.path.insert(0, str(ROOT))
 from allie.lexer.keywords import CANONICAL_KEYWORDS  # noqa: E402 -- no numpy needed
@@ -81,7 +98,11 @@ def build(dist: Path = DIST) -> None:
         "builtins": builtin_names(),
     }
     (dist / "words.json").write_text(json.dumps(words, indent=1), encoding="utf-8")
-    shutil.copy(FIXTURE, dist / "data" / FIXTURE.name)
+    for relative in DATA:
+        target = dist / "data" / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / relative, target)
+    (dist / "data.json").write_text(json.dumps(list(DATA)), encoding="utf-8")
     for name in STATIC:
         shutil.copy(HERE / "src" / name, dist / name)
     print(f"built {dist}")

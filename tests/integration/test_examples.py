@@ -28,7 +28,7 @@ _EXAMPLES = _REPO_ROOT / "examples"
 # below instead. Named explicitly (not glob-excluded by a naming
 # convention) so a new negative example has to be a deliberate addition
 # to both lists, not something that silently slips through either test.
-_EXPECTED_TO_FAIL = {"cheat_demo": "look-ahead bias"}
+_EXPECTED_TO_FAIL = {"cheat_demo": "look-ahead bias", "snooping_demo": "data snooping"}
 
 
 def _example_paths() -> list[Path]:
