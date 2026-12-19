@@ -50,3 +50,7 @@ benchmarks/data/
 # including .venv/.mypy_cache/.pytest_cache is 100MB+) and add nothing
 # git history doesn't already give you.
 *.zip
+
+# Market data fetched by scripts/fetch_data.py. Never committed: none of
+# its sources licenses redistribution.
+data/
