@@ -3,10 +3,17 @@ rejected submissions forgotten, and the command loop."""
 
 from __future__ import annotations
 
+import contextlib
 import io
+import os
+import select
+import sys
+import time
 from pathlib import Path
 
-from allie.repl import Session, _open_brackets, run_repl
+import pytest
+
+from allie.repl import Session, _open_brackets, history_path, run_repl
 
 _FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "AAPL_sample.csv"
 
@@ -139,3 +146,125 @@ def test_the_loop_reads_until_brackets_close_and_handles_commands(
 
 def test_the_loop_ends_at_end_of_input() -> None:
     assert run_repl(io.StringIO("print(1);\n")) == 0
+
+
+def test_a_bare_type_command_says_what_it_needs(capsys: pytest.CaptureFixture[str]) -> None:
+    assert run_repl(io.StringIO(":type\n")) == 0
+    assert "error: :type takes one expression" in capsys.readouterr().err
+
+
+# ---- Tab completion and history ----
+
+
+def test_completion_offers_keywords_builtins_and_the_sessions_names() -> None:
+    session, _, _ = _session()
+    assert session.completions("SM") == ["SMA"]
+    assert "strategy" in session.completions("st")
+    assert session.completions("smo") == []
+    assert session.submit("let smooth = 1;")
+    assert session.completions("smo") == ["smooth"]
+    assert session.completions(":t") == [":type"]
+    assert session.completions("") and not any(n.startswith("_") for n in session.completions(""))
+
+
+def test_slang_spellings_complete_only_with_slang_on() -> None:
+    assert "lowkey" not in Session().completions("low")
+    assert "lowkey" in Session(slang=True).completions("low")
+
+
+def test_history_lives_in_the_home_directory_unless_told_otherwise(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("ALLIE_HISTORY", raising=False)
+    assert history_path() == Path.home() / ".allie_history"
+    monkeypatch.setenv("ALLIE_HISTORY", str(tmp_path / "h"))
+    assert history_path() == tmp_path / "h"
+    monkeypatch.setenv("ALLIE_HISTORY", "")
+    assert history_path() is None
+
+
+class _Terminal:
+    """`allie repl` in a pseudo-terminal, as a person would run it: the
+    only way to test what readline and Ctrl-D do."""
+
+    def __init__(self, history: Path) -> None:
+        import pty
+
+        env = {**os.environ, "ALLIE_HISTORY": str(history), "TERM": "xterm"}
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:  # the child: become the REPL
+            os.execve(sys.executable, [sys.executable, "-m", "allie", "repl"], env)
+        self.seen = b""
+
+    def expect(self, text: str, timeout: float = 20.0) -> None:
+        deadline = time.monotonic() + timeout
+        while text.encode() not in self.seen:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, f"never saw {text!r}; saw {self.seen.decode(errors='replace')!r}"
+            ready, _, _ = select.select([self.fd], [], [], remaining)
+            if ready:
+                try:
+                    self.seen += os.read(self.fd, 4096)
+                except OSError:  # the REPL exited
+                    break
+        assert text.encode() in self.seen, f"never saw {text!r}"
+
+    def send(self, keys: str) -> None:
+        os.write(self.fd, keys.encode())
+
+    def exit_code(self, timeout: float = 10.0) -> int:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with contextlib.suppress(OSError):
+                ready, _, _ = select.select([self.fd], [], [], 0.1)
+                if ready:
+                    self.seen += os.read(self.fd, 4096)
+            done, status = os.waitpid(self.pid, os.WNOHANG)
+            if done:
+                os.close(self.fd)
+                return os.waitstatus_to_exitcode(status)
+        os.kill(self.pid, 9)
+        raise AssertionError("the REPL didn't exit")
+
+
+_TERMINAL = pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX pseudo-terminal")
+
+
+@_TERMINAL
+def test_ctrl_d_leaves_the_repl(tmp_path: Path) -> None:
+    terminal = _Terminal(tmp_path / "history")
+    terminal.expect(">>> ")
+    terminal.send("\n")  # an empty line: stays
+    terminal.expect(">>> ")
+    terminal.send("\x04")  # Ctrl-D: leaves
+    assert terminal.exit_code() == 0
+
+
+@_TERMINAL
+def test_history_is_kept_between_sessions(tmp_path: Path) -> None:
+    history = tmp_path / "history"
+    first = _Terminal(history)
+    first.expect(">>> ")
+    first.send("40 + 2\n")
+    first.expect("42")
+    first.send(":quit\n")
+    assert first.exit_code() == 0
+    assert history.exists()
+
+    second = _Terminal(history)
+    second.expect(">>> ")
+    # Up twice (past `:quit`), then Enter: runs `40 + 2` again.
+    second.send("\x1b[A\x1b[A\n")
+    second.expect("42")
+    second.send("\x04")
+    assert second.exit_code() == 0
+
+
+@_TERMINAL
+def test_tab_completes_a_builtin(tmp_path: Path) -> None:
+    terminal = _Terminal(tmp_path / "history")
+    terminal.expect(">>> ")
+    terminal.send("mea\t([1.0, 3.0])\n")  # `mea` + Tab is `mean`
+    terminal.expect("2.0")
+    terminal.send("\x04")
+    assert terminal.exit_code() == 0

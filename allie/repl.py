@@ -20,18 +20,27 @@ environment that lasts the session.
 An expression typed on its own has its value printed; a missing final
 `;` is supplied. A line that leaves a `{`, `(` or `[` open continues on
 the next.
+
+In a terminal, where Python has readline: the arrow keys edit and recall
+lines, history is kept between sessions in `~/.allie_history`
+(`ALLIE_HISTORY` names another file; set it empty to keep none), and
+Tab completes keywords, builtins and the names defined so far.
 """
 
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
+from collections.abc import Callable
+from pathlib import Path
 from typing import TextIO
 
 import allie
 import allie.stdlib as stdlib
 from allie.ast.nodes import ExprStmt, Program
 from allie.errors import DiagnosticBag
+from allie.lexer.keywords import CANONICAL_KEYWORDS, KEYWORD_ALIASES
 from allie.lexer.lexer import Lexer
 from allie.parser.parser import Parser
 from allie.runtime.errors import AllieRuntimeError
@@ -49,7 +58,11 @@ _HELP = """\
   :type EXPR       the type of an expression, without running it
   :reset           forget everything defined so far
   :help            this
-  :quit            leave (or Ctrl-D)"""
+  :quit            leave (or Ctrl-D)
+  Tab completes names; the up arrow recalls earlier lines, from earlier sessions too"""
+
+_COMMANDS = (":help", ":quit", ":reset", ":type")
+_HISTORY_LENGTH = 1000
 
 
 class Session:
@@ -120,6 +133,19 @@ class Session:
             return None
         return str(statement.expression.inferred_type)
 
+    def completions(self, prefix: str) -> list[str]:
+        """What Tab offers for `prefix`: commands, keywords, and every
+        name defined -- builtins and the session's own."""
+        if prefix.startswith(":"):
+            return [command for command in _COMMANDS if command.startswith(prefix)]
+        keywords = KEYWORD_ALIASES if self.slang else CANONICAL_KEYWORDS
+        names = set(keywords) | set(self.checker.env.types)
+        return sorted(
+            name
+            for name in names
+            if name.startswith(prefix) and (prefix.startswith("_") or not name.startswith("_"))
+        )
+
     def _check(self, source: str, *, keep: bool = True) -> Program | None:
         lexer = Lexer(source, slang=self.slang)
         diagnostics = DiagnosticBag()
@@ -187,23 +213,73 @@ def _open_brackets(text: str) -> int:
     return depth
 
 
+def history_path() -> Path | None:
+    """Where history is kept between sessions, or None for nowhere."""
+    configured = os.environ.get("ALLIE_HISTORY")
+    if configured is None:
+        return Path.home() / ".allie_history"
+    return Path(configured) if configured else None
+
+
+def _line_editing(session: Session) -> Callable[[], None]:
+    """Turns on readline, where Python has it: Tab completion and history
+    kept between sessions. Returns what to run on the way out."""
+    try:
+        import readline
+    except ImportError:
+        return lambda: None
+
+    def complete(text: str, state: int) -> str | None:
+        options = session.completions(text)
+        return options[state] if state < len(options) else None
+
+    readline.set_completer(complete)
+    readline.set_completer_delims(' \t\n()[]{},;+-*/%<>=!."')
+    # macOS's Python uses libedit, which spells the binding differently.
+    if "libedit" in (readline.__doc__ or ""):
+        readline.parse_and_bind("bind ^I rl_complete")
+    else:
+        readline.parse_and_bind("tab: complete")
+
+    path = history_path()
+    if path is None:
+        return lambda: None
+    with contextlib.suppress(OSError):
+        readline.read_history_file(path)
+    readline.set_history_length(_HISTORY_LENGTH)
+
+    def save() -> None:
+        with contextlib.suppress(OSError):
+            readline.write_history_file(path)
+
+    return save
+
+
 def run_repl(stdin: TextIO | None = None, *, slang: bool = False) -> int:
     stdin = stdin or sys.stdin
     interactive = stdin.isatty()
-    if interactive:
-        try:
-            import readline  # noqa: F401 -- line editing and history, where available
-        except ImportError:
-            pass
-        print(f"allie {allie.__version__} -- statements end with ';', :help for commands")
     session = Session(slang=slang)
+    if not interactive:
+        return _loop(session, stdin, interactive=False)
+    save_history = _line_editing(session)
+    print(f"allie {allie.__version__} -- statements end with ';', :help for commands")
+    try:
+        return _loop(session, stdin, interactive=True)
+    finally:
+        save_history()
+
+
+def _loop(session: Session, stdin: TextIO, *, interactive: bool) -> int:
     buffer: list[str] = []
     while True:
         prompt = "... " if buffer else ">>> "
         try:
             line = input(prompt) if interactive else stdin.readline()
         except EOFError:
-            line = ""
+            # Ctrl-D. In a terminal an empty line reads as "" too, so
+            # this is the only place the two can be told apart.
+            print()
+            return 0
         except KeyboardInterrupt:
             print("\n(cancelled)")
             buffer = []
@@ -221,7 +297,9 @@ def run_repl(stdin: TextIO | None = None, *, slang: bool = False) -> int:
             elif command == ":reset":
                 session.reset()
                 print("(reset)")
-            elif command == ":type" and rest.strip():
+            elif command == ":type" and not rest.strip():
+                print("error: :type takes one expression, as in :type x + 1", file=sys.stderr)
+            elif command == ":type":
                 shown = session.type_of(rest)
                 if shown is not None:
                     print(shown)
