@@ -15,6 +15,11 @@ ways that break existing programs; each one is listed under **Changed**.
   as ordinary names (`let fr = 1;`). A file whose first line is
   `// allie: slang`, or a run with `--slang`, turns them back on.
   Programs that use slang need one of the two.
+- **`load()` uses adjusted prices when the file has them.** If a CSV
+  has an adjusted-close column (`Adj Close` and similar spellings), each
+  bar's open, high, low and close are scaled by adjusted close / close,
+  so splits and dividends don't show up as crashes. Files without one
+  load as before.
 
 ### Added
 
@@ -26,6 +31,14 @@ ways that break existing programs; each one is listed under **Changed**.
   recording`) and checked against a fresh run by the test suite.
 - `docs/LEARNING.md`: what each change does, why, and the questions an
   interviewer would ask about it.
+- `scripts/fetch_data.py`: gets daily prices for ten large US stocks
+  (from files you download, or a public 2013-2018 dataset), keeps them
+  in a git-ignored `data/`, and validates every file: dates, order,
+  prices, gaps, missing values, suspected unadjusted splits.
+- `docs/case-study.md` (`make case-study`): on real data, two
+  tutorial-style pandas look-ahead bugs beside the honest backtest, the
+  same strategy rejected by Allie's compiler, and a 160-backtest sweep
+  judged with the deflated Sharpe ratio and Holm and Benjamini-Hochberg.
 
 ### Fixed
 

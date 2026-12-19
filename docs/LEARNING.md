@@ -92,3 +92,85 @@ now with slang switched on. New tests check the other direction: with
 slang off, every slang word is an ordinary name and every canonical
 keyword is still a keyword. And the whole suite — over 1,300 tests —
 passes, including the example programs, none of which needed slang.
+
+---
+
+## Phase 2: a case study on real data
+
+### What changed
+
+- **`scripts/fetch_data.py`** puts daily prices for ten large US stocks
+  in `data/` (never committed) and checks every file: dates in order and
+  not repeated, prices above zero, highs above lows, long gaps, missing
+  values, and one-day moves that look like an unadjusted stock split.
+  It can import CSVs you downloaded yourself, or download a public
+  dataset of S&P 500 stocks from 2013 to 2018.
+- **`load()` uses adjusted prices when a file has them.** If there's an
+  "Adj Close" column, every price that day is scaled by adjusted close ÷
+  close, so a 4-for-1 split no longer looks like a 75% crash.
+- **`docs/case-study.md`**, rebuilt by `make case-study`, shows on real
+  data what the README claims: two common pandas bugs (deciding at a
+  close and earning that same day's return; a centred moving average),
+  the same strategy rejected by Allie, and a sweep of 160 backtests
+  judged with the deflated Sharpe ratio.
+
+### Why
+
+"Allie catches look-ahead bias" is easy to say and hard to believe
+until you see what the bug does to a real backtest. On ten real stocks,
+the same-bar bug turns an honest Sharpe ratio of 0.47 into 3.70 — and
+the honest rule turns out to be *worse* than just holding the stocks
+(0.85). That one table is more convincing than any paragraph.
+
+### The key decision, and the alternative
+
+**Decision: the report is generated, and its sentences depend on the
+numbers.** `scripts/case_study.py` runs everything and writes the whole
+document. A sentence like "short of the 95% a 5% test would need" is
+chosen by an `if`, so the text can't say something the numbers don't.
+That mattered: the first draft said "the numbers simply look better",
+and the run showed the centred-window bug makes the Sharpe ratio look
+*worse* (−2.43). The text now explains why.
+
+**Rejected: writing the case study by hand from one run.** It would read
+more smoothly, but the next person to rerun it with different data would
+find prose that no longer matched, and nothing would notice. A test now
+checks that the README's numbers are the ones in the generated report.
+
+**Also rejected: Stooq, Yahoo, Tiingo and Alpha Vantage** as the
+automatic data source. Stooq now blocks scripts with a browser check
+(getting round it would mean defeating bot detection). Yahoo's terms
+forbid automated downloading. Tiingo's free plan forbids saving the data
+at all. Alpha Vantage's free key returns only 100 days. The public
+dataset used instead has an unclear licence, so it is kept local and
+never committed, and its provenance is written next to it.
+
+### Questions an interviewer might ask
+
+**1. "How can a look-ahead bug make results look worse?"**
+
+Look-ahead bias doesn't mean "too good"; it means "uses information you
+couldn't have had". A centred 21-day average includes the next ten
+days. If today's price is above that average, the price is probably
+about to come down towards it. So "hold while above the average" buys
+right before drops — reliably, because it can see them coming. The
+number is wrong in a direction you didn't expect, which is exactly why
+you can't trust your eyes to spot these bugs.
+
+**2. "Your case study only covers ten stocks over five years. Isn't that
+cherry-picking?"**
+
+It's one sample, and the report says so, along with the survivorship
+bias: these are today's biggest companies, chosen with hindsight. But
+the point isn't to find a winning strategy. It's to show the *size* of
+the difference a bug makes on the same data and the same rule — 3.70
+against 0.47 — and that the compiler catches it. That comparison doesn't
+depend on the stocks having been well chosen.
+
+**3. "Why is Allie's loader slower than pandas, and does it matter?"**
+
+pandas' CSV reader is written in C; Allie's uses Python's `csv` module
+and numpy, and on these files it takes 16 ms against pandas' 8 ms. It
+also checks every date and cell and applies split adjustment, which
+pandas doesn't. For a research tool, 8 ms extra to read ten years of
+data for ten stocks doesn't matter; a silent bad row would.
